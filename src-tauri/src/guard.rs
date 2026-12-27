@@ -130,6 +130,8 @@ impl Guard {
             let game = places.iter().any(|(p, deep)| rel.strip_prefix(p).is_some_and(|r| r.split('\\').filter(|s| !s.is_empty()).count() >= *deep));
             if !game { return Err("it belongs to Steam".into()) }
         }
+        // Steam's own notes about a game, in any of its libraries.
+        if k.rsplit_once("\\steamapps\\").is_some_and(|(_, f)| !f.contains('\\') && (f.ends_with(".acf") || f.ends_with(".vdf"))) { return Err("it belongs to Steam".into()) }
         if self.users.as_deref().is_some_and(|u| within(k, u) && !within(k, &self.profile) && !within(k, &format!("{u}\\public"))) { return Err("it belongs to another user of this PC".into()) }
         if top == "windows" && Path::new(&format!("{}\\windows\\system32", &k[..2])).is_dir() { return Err("it belongs to Windows".into()) }
         if let Some(f) = self.packages.as_deref().and_then(|p| k.strip_prefix(p)).and_then(|r| r.strip_prefix('\\')).and_then(|r| r.split('\\').next()) {

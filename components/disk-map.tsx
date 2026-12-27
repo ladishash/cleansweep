@@ -2,12 +2,15 @@
 
 import * as React from "react"
 import {
-  ArrowLeftIcon,
   ChevronRightIcon,
   FileIcon,
   FolderIcon,
   FolderSearchIcon,
   HardDriveIcon,
+  CopyIcon,
+  FolderTreeIcon,
+  SearchIcon,
+  XIcon,
   RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -20,9 +23,22 @@ import {
   plural,
   type Drive,
   type MapChart,
+  type MapFound,
   type MapPart,
   type MapView,
 } from "@/lib/api"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group"
+import { RowMenu } from "@/components/row-menu"
+import {
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/components/ui/context-menu"
+import { usePref } from "@/lib/prefs"
 import { cn } from "@/lib/utils"
 
 const size = (n: number) => formatSize(n) || "0 B"
@@ -104,6 +120,54 @@ export function DrivePicker({
   )
 }
 
+/** Always there on the left, so another drive is one click away. */
+export function DriveBar({
+  drives,
+  drive,
+  onPick,
+}: {
+  drives: Drive[]
+  drive: string
+  onPick: (path: string) => void
+}) {
+  return (
+    <nav
+      aria-label="Drives"
+      className="flex w-20 shrink-0 flex-col gap-2 overflow-y-auto border-r px-2 py-4"
+    >
+      {drives.map((d) => {
+        const used = ((d.total - d.free) / d.total) * 100
+        const here = d.path === drive
+        return (
+          <button
+            key={d.path}
+            type="button"
+            aria-current={here ? "page" : undefined}
+            aria-label={`Drive ${d.path.slice(0, 2)}`}
+            title={`${d.label || "Drive"} (${d.path.slice(0, 2)})\n${size(d.free)} free of ${size(d.total)}`}
+            onClick={() => !here && onPick(d.path)}
+            className={cn(
+              "flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/30",
+              here
+                ? "bg-muted font-medium hover:bg-muted"
+                : "text-muted-foreground"
+            )}
+          >
+            <HardDriveIcon className="size-5" />
+            {d.path.slice(0, 2)}
+            <span className="block h-1 w-10 overflow-hidden rounded-full bg-muted-foreground/25">
+              <span
+                className="block h-full rounded-full bg-foreground/70"
+                style={{ width: `${used}%` }}
+              />
+            </span>
+          </button>
+        )
+      })}
+    </nav>
+  )
+}
+
 const COLOURS = [
   "#4f8fe6",
   "#e0823d",
@@ -123,16 +187,19 @@ const PLAIN = "#7a7a7a"
 /** Every file as a coloured block, the way WinDirStat shows them. */
 function Blocks({
   chart,
+  only,
   picked,
   onSize,
   onHover,
   onPick,
 }: {
   chart: MapChart | null
+  /** Only this file type in colour, the rest dimmed. */
+  only: number | null
   picked: number | null
   onSize: (w: number, h: number) => void
   onHover: (id: number | null) => void
-  onPick: (id: number) => void
+  onPick: (id: number, more: boolean) => void
 }) {
   const box = React.useRef<HTMLDivElement>(null)
   const canvas = React.useRef<HTMLCanvasElement>(null)
@@ -169,6 +236,7 @@ function Blocks({
     c.height = chart.height * scale
     g.scale(scale, scale)
     for (const [, x, y, w, h, type] of chart.files) {
+      g.globalAlpha = only === null || only === type ? 1 : 0.18
       g.fillStyle = COLOURS[type] ?? PLAIN
       g.fillRect(x, y, w, h)
       if (w > 5 && h > 5) {
@@ -179,10 +247,11 @@ function Blocks({
         g.fillRect(x, y, w, h)
       }
     }
+    g.globalAlpha = 1
     g.strokeStyle = "rgba(0,0,0,.75)"
     for (const [, x, y, w, h] of chart.folders)
       if (w > 24 && h > 24) g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-  }, [chart])
+  }, [chart, only])
 
   const at = (e: React.MouseEvent) => {
     const r = canvas.current!.getBoundingClientRect()
@@ -212,7 +281,7 @@ function Blocks({
         onMouseLeave={() => onHover(null)}
         onClick={(e) => {
           const id = at(e)
-          if (id !== null) onPick(id)
+          if (id !== null) onPick(id, e.ctrlKey || e.metaKey)
         }}
       />
       {mark && (
@@ -232,18 +301,22 @@ function Blocks({
 
 function Pie({
   view,
+  disk,
   picked,
   onPick,
 }: {
   view: MapView
+  disk: boolean
   picked: number | null
-  onPick: (id: number) => void
+  onPick: (id: number, more: boolean) => void
 }) {
-  const big = view.parts.filter((p) => p.size > view.size * 0.012).slice(0, 12)
+  const heft = (p: MapPart) => (disk ? p.disk : p.size)
+  const whole = disk ? view.disk : view.size
+  const big = view.parts.filter((p) => heft(p) > whole * 0.012).slice(0, 12)
   const starts = big.map(
-    (_, i) => big.slice(0, i).reduce((n, p) => n + p.size, 0) / view.size
+    (_, i) => big.slice(0, i).reduce((n, p) => n + heft(p), 0) / whole
   )
-  const other = 1 - big.reduce((n, p) => n + p.size, 0) / view.size
+  const other = 1 - big.reduce((n, p) => n + heft(p), 0) / whole
   const slice = (from: number, share: number) => {
     // A full circle can't be drawn as one arc.
     const to = from + Math.min(share, 0.9999)
@@ -263,14 +336,14 @@ function Pie({
         {big.map((p, i) => (
           <path
             key={p.id}
-            d={slice(starts[i], p.size / view.size)}
+            d={slice(starts[i], heft(p) / whole)}
             fill={COLOURS[i]}
             stroke={picked === p.id ? "var(--foreground)" : "var(--background)"}
             strokeWidth={picked === p.id ? 1.4 : 0.6}
             className="cursor-pointer hover:opacity-80"
-            onClick={() => onPick(p.id)}
+            onClick={(e) => onPick(p.id, e.ctrlKey || e.metaKey)}
           >
-            <title>{`${p.name}, ${size(p.size)}`}</title>
+            <title>{`${p.name}, ${size(heft(p))}`}</title>
           </path>
         ))}
         {other > 0.002 && (
@@ -291,7 +364,7 @@ function Pie({
             />
             <span className="max-w-56 truncate">{p.name}</span>
             <span className="text-muted-foreground tabular-nums">
-              {percent(p.size, view.size)}
+              {percent(heft(p), whole)}
             </span>
           </li>
         ))}
@@ -301,40 +374,130 @@ function Pie({
 }
 
 /** What was unfolded and selected. Lives outside, so it survives a visit to another screen. */
-export type MapMemory = { open: number[]; picked: number | null; zoom: number }
+export type MapMemory = {
+  open: number[]
+  picked: number | null
+  zoom: number
+  marks?: Mark[]
+  tab?: string
+  text?: string
+  only?: number | null
+  /** What Windows counted as used beyond this map, when it was opened first. */
+  unseen?: number | null
+}
 
-type Row = { part: MapPart; level: number; of: number; parent: number }
+/** One selected file or folder. */
+type Mark = {
+  id: number
+  path: string
+  size: number
+  disk: number
+  /** The drive's own tables: nothing to remove. */
+  fixed: boolean
+}
+
+const inside = (path: string, folder: string) =>
+  path.startsWith(folder.replace(/\\$/, "") + "\\")
+
+type Keys = { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
+
+/** The tick box of a row. Out of sight until it is of use. */
+function Pick({
+  name,
+  on,
+  show,
+  off,
+  onFlip,
+}: {
+  name: string
+  on: boolean
+  show: boolean
+  off?: boolean
+  onFlip: (keys: Keys) => void
+}) {
+  return (
+    <span
+      className={cn(
+        "flex shrink-0 opacity-0 group-hover:opacity-100",
+        (show || on) && "opacity-100",
+        off && "invisible"
+      )}
+      onClickCapture={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onFlip({ ctrlKey: true, shiftKey: e.shiftKey })
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <Checkbox tabIndex={-1} aria-label={`Select ${name}`} checked={on} />
+    </span>
+  )
+}
+
+/** `held`: a folder around it is selected, so it goes too. */
+type Row = {
+  part: MapPart
+  level: number
+  of: number
+  parent: number
+  held: boolean
+}
 
 const COLUMNS =
-  "grid grid-cols-[minmax(0,1fr)_8.5rem_5rem_4.5rem_4.5rem] items-center gap-3"
+  "grid grid-cols-[minmax(0,1fr)_8.5rem_5rem_4.5rem_4.5rem] items-center gap-3 max-[900px]:grid-cols-[minmax(0,1fr)_7rem_4.5rem] max-[900px]:[&>*:nth-child(n+4)]:hidden"
 
 export function DiskMap({
   token,
   drive,
+  drives,
   memory,
   newer,
   onNewer,
   onRemove,
   onRefresh,
-  onBack,
   onError,
+  goto,
+  onWent,
 }: {
   token: number
   drive: string
+  drives: Drive[]
   memory: MapMemory
   /** The saved map is open, and the drive has been read again meanwhile. */
   newer: boolean
   onNewer: () => void
-  onRemove: (id: number, path: string) => void
+  onRemove: (ids: number[], path: string) => void
   onRefresh: () => void
-  onBack: () => void
   onError: (e: unknown) => void
+  /** An entry to unfold the list to, asked for by the main window. */
+  goto: number | null
+  onWent: () => void
 }) {
   const [views, setViews] = React.useState<Map<number, MapView>>(new Map())
+  /** Long folders only list their biggest entries. These were asked for as well. */
+  const [extra, setExtra] = React.useState<
+    Map<number, { parent: number; part: MapPart }>
+  >(new Map())
   const [open, setOpen] = React.useState(() => new Set(memory.open))
   const [picked, setPicked] = React.useState(memory.picked)
+  const [marks, setMarks] = React.useState(
+    () => new Map((memory.marks ?? []).map((m) => [m.id, m]))
+  )
+  /** Where a Shift+click range starts. */
+  const anchor = React.useRef(memory.picked)
+  /** Counts up when a new selection starts, so a late answer can't bring back an older one. */
+  const fresh = React.useRef(0)
   const [zoom, setZoom] = React.useState(memory.zoom)
   const [mode, setMode] = React.useState("blocks")
+  const [measure, setMeasure] = usePref("measure", "disk", ["disk", "size"])
+  const disk = measure === "disk"
+  const heft = (p: { size: number; disk: number }) => (disk ? p.disk : p.size)
+  const [tab, setTab] = React.useState(memory.tab ?? "folders")
+  const [text, setText] = React.useState(memory.text ?? "")
+  const [only, setOnly] = React.useState(memory.only ?? null)
+  const [unseen, setUnseen] = React.useState(memory.unseen ?? null)
+  const [found, setFound] = React.useState<MapFound | null>(null)
+  const search = React.useRef<HTMLInputElement>(null)
   const [area, setArea] = React.useState<[number, number]>([0, 0])
   const [chart, setChart] = React.useState<MapChart | null>(null)
   const [hover, setHover] = React.useState<{
@@ -346,15 +509,55 @@ export function DiskMap({
   const over = React.useRef<number | null>(null)
 
   React.useEffect(() => {
-    Object.assign(memory, { open: [...open], picked, zoom })
-  }, [memory, open, picked, zoom])
+    Object.assign(memory, {
+      open: [...open],
+      picked,
+      zoom,
+      marks: [...marks.values()],
+      tab,
+      text,
+      only,
+      unseen,
+    })
+  }, [memory, open, picked, zoom, marks, tab, text, only, unseen])
+
+  // What was removed meanwhile can't stay selected.
+  React.useEffect(() => {
+    const before = memory.marks ?? []
+    void Promise.all(
+      before.map((m) => api.mapView(token, m.id, disk).catch(() => null))
+    ).then((got) => {
+      if (before.length)
+        setMarks((old) => {
+          const next = new Map(old)
+          before.forEach((m, i) => {
+            const v = got[i]
+            if (!v) next.delete(m.id)
+            else if (next.has(m.id))
+              next.set(m.id, { ...m, size: v.size, disk: v.disk })
+          })
+          return next
+        })
+      if (tab === "folders")
+        before.slice(0, 50).forEach((m, i) => got[i] && void unfoldTo(m.id))
+    })
+    // Only when the screen opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
+
+  const measured = React.useRef(disk)
+  React.useEffect(() => {
+    measured.current = disk
+  }, [disk])
 
   const load = React.useCallback(
     async (ids: number[]) => {
       // A folder that was removed meanwhile has no view any more.
       const got = await Promise.all(
-        ids.map((id) => api.mapView(token, id).catch(() => null))
+        ids.map((id) => api.mapView(token, id, disk).catch(() => null))
       )
+      // Measured the other way meanwhile.
+      if (measured.current !== disk) return got
       setViews((old) => {
         const next = new Map(old)
         for (const v of got) if (v) next.set(v.id, v)
@@ -362,15 +565,16 @@ export function DiskMap({
       })
       return got
     },
-    [token]
+    [token, disk]
   )
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load([0, ...memory.open, memory.zoom]).then(([top]) => {
-      if (!top) onError("This map is out of date. Read the drive again.")
+    void load([0, ...open, zoom]).then((got) => {
+      if (!got[0]) onError("This map is out of date. Read the drive again.")
+      // The folder in the chart was removed.
+      else if (!got.at(-1)) setZoom(0)
     })
-    // Only when the screen opens.
+    // Only when the screen opens or sizes are measured differently.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load])
 
@@ -379,30 +583,144 @@ export function DiskMap({
     if (!w || !h) return
     let alive = true
     api
-      .mapChart(token, zoom, w, h)
+      .mapChart(token, zoom, w, h, disk)
       .then((c) => alive && setChart({ ...c, width: w, height: h }))
       .catch(() => {})
     return () => {
       alive = false
     }
-  }, [token, zoom, area])
+  }, [token, zoom, area, disk])
+
+  React.useEffect(() => {
+    if (tab !== "files") return
+    let alive = true
+    const timer = setTimeout(() => {
+      api
+        .mapFind(token, text, only, disk)
+        .then((f) => alive && setFound(f))
+        .catch((e) => alive && onError(e))
+    }, 150)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, token, text, only, disk])
+
+  React.useEffect(() => {
+    const onFind = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return
+      e.preventDefault()
+      setTab("files")
+      setTimeout(() => search.current?.select())
+    }
+    window.addEventListener("keydown", onFind)
+    return () => window.removeEventListener("keydown", onFind)
+  }, [])
 
   const rows: Row[] = []
-  const add = (id: number, level: number) => {
+  const add = (id: number, level: number, held: boolean) => {
     const v = views.get(id)
-    for (const part of v?.parts ?? []) {
-      rows.push({ part, level, of: v!.size, parent: id })
-      if (open.has(part.id)) add(part.id, level + 1)
+    if (!v) return
+    const more = [...extra.values()]
+      .filter(
+        (x) => x.parent === id && !v.parts.some((p) => p.id === x.part.id)
+      )
+      .map((x) => x.part)
+    for (const part of [...v.parts, ...more]) {
+      rows.push({ part, level, of: heft(v), parent: id, held })
+      if (open.has(part.id)) add(part.id, level + 1, held || marks.has(part.id))
     }
   }
-  add(0, 1)
+  add(0, 1, false)
 
   const top = views.get(0)
   const zoomed = views.get(zoom)
   const row = rows.find((r) => r.part.id === picked) ?? null
   const chosen = row?.part ?? null
-  const chosenPath =
-    row && `${views.get(row.parent)!.path.replace(/\\$/, "")}\\${row.part.name}`
+  const here = drives.find((d) => d.path === drive)
+  // What Windows counts as used, but shows to nobody. Kept from the first look: deleting only moves files to the Recycle Bin.
+  React.useEffect(() => {
+    if (unseen === null && here && top)
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setUnseen(here.total - here.free - top.disk)
+  }, [unseen, here, top])
+  const entries: Mark[] = rows.map(({ part: p, parent }) => ({
+    id: p.id,
+    path: `${views.get(parent)!.path.replace(/\\$/, "")}\\${p.name}`,
+    size: p.size,
+    disk: p.disk,
+    fixed: p.note === 2,
+  }))
+  const hits: Mark[] = (found?.hits ?? []).map((f) => ({
+    id: f.id,
+    path: `${f.folder.replace(/\\$/, "")}\\${f.name}`,
+    size: f.size,
+    disk: f.disk,
+    fixed: false,
+  }))
+  // What lies in a selected folder goes with it, so it counts only once.
+  const paths = new Set([...marks.values()].map((m) => m.path))
+  const isHeld = (path: string) => {
+    for (
+      let i = path.lastIndexOf("\\");
+      i > 2;
+      i = path.lastIndexOf("\\", i - 1)
+    )
+      if (paths.has(path.slice(0, i))) return true
+    return false
+  }
+  const tops = [...marks.values()].filter((m) => !isHeld(m.path))
+  const canRemove = tops.length > 0 && !tops.some((m) => m.fixed)
+  const removeMarked = () =>
+    canRemove &&
+    onRemove(
+      tops.map((m) => m.id),
+      tops[0].path
+    )
+
+  /** Click selects one, Ctrl adds or takes away, Shift takes everything up to there. */
+  function choose(keys: Keys, i: number, list: Mark[]) {
+    const to = list[i]
+    const more = keys.ctrlKey || keys.metaKey
+    const from = list.findIndex((m) => m.id === anchor.current)
+    if (!more) fresh.current++
+    if (keys.shiftKey && from >= 0) {
+      const range = list
+        .slice(Math.min(from, i), Math.max(from, i) + 1)
+        .filter((m) => !m.fixed)
+      setMarks(
+        (old) =>
+          new Map([
+            ...(more ? old : []),
+            ...range.map((m) => [m.id, m] as const),
+          ])
+      )
+    } else {
+      anchor.current = to.id
+      if (more) flip(to)
+      else setMarks(new Map([[to.id, to]]))
+    }
+    setPicked(to.id)
+  }
+
+  function flip(m: Mark) {
+    setMarks((old) => {
+      // The drive's own tables can be looked at, but not selected along with others.
+      const next = new Map([...old].filter(([, o]) => !o.fixed))
+      // Taking something out of a selected folder means that folder can't go as a whole.
+      const around = [...next.values()].filter((o) => inside(m.path, o.path))
+      if (next.delete(m.id) || around.length)
+        for (const o of around) next.delete(o.id)
+      else if (!m.fixed) next.set(m.id, m)
+      return next
+    })
+  }
+
+  function clear() {
+    fresh.current++
+    setMarks(new Map())
+  }
 
   const show = (id: number) =>
     requestAnimationFrame(() =>
@@ -413,7 +731,7 @@ export function DiskMap({
 
   async function toggle(p: MapPart, on = !open.has(p.id)) {
     if (!p.dir) return
-    if (on && !views.has(p.id)) await load([p.id])
+    if (on) await load([p.id])
     setOpen((o) => {
       const next = new Set(o)
       if (on) next.add(p.id)
@@ -422,55 +740,118 @@ export function DiskMap({
     })
   }
 
-  /** From the chart: unfold the list down to that file. */
-  async function reveal(id: number) {
-    const v = await api.mapView(token, id).catch(() => null)
-    if (!v) return
+  /** Unfolds the list down to this entry. */
+  async function unfoldTo(id: number) {
+    const v = await api.mapView(token, id, disk).catch(() => null)
+    if (!v) return null
     const above = v.way.slice(0, -1)
-    const got = await load(above)
-    const parent = got.at(-1)
-    // Long folders only list their biggest entries, so a small one is added by hand.
-    if (parent && !parent.parts.some((p) => p.id === id)) {
-      const name = v.path.split("\\").pop() ?? v.path
-      const extra = {
+    await load(above)
+    if (above.length) {
+      const part: MapPart = {
         id,
-        name,
+        name: v.path.split("\\").pop() ?? v.path,
         size: v.size,
+        disk: v.disk,
+        note: v.note,
         files: v.files,
         folders: v.folders,
         dir: v.folders > 0 || v.parts.length > 0,
       }
-      setViews((old) =>
-        new Map(old).set(parent.id, {
-          ...parent,
-          parts: [...parent.parts, extra],
-        })
-      )
+      setExtra((old) => new Map(old).set(id, { parent: above.at(-1)!, part }))
+      setOpen((o) => new Set([...o, ...above]))
     }
-    setOpen((o) => new Set([...o, ...above]))
+    return v
+  }
+
+  /** From the chart: selects the entry and shows it in the list. */
+  async function reveal(id: number, more = false) {
+    if (!more) clear()
+    const mine = fresh.current
+    const v = await unfoldTo(id)
+    if (!v || mine !== fresh.current) return
+    const mark = {
+      id,
+      path: v.path,
+      size: v.size,
+      disk: v.disk,
+      // Number 0 is the whole drive.
+      fixed: v.note === 2 || id === 0,
+    }
+    anchor.current = id
+    if (more) flip(mark)
+    else setMarks((old) => new Map(old).set(id, mark))
     setPicked(id)
     show(id)
   }
+
+  const went = React.useRef<() => void>(() => {})
+  React.useEffect(() => {
+    went.current = () => {
+      if (goto === null) return
+      onWent()
+      setTab("folders")
+      setZoom(0)
+      void reveal(goto)
+    }
+  })
+  React.useEffect(() => went.current(), [goto])
+
+  /** A right-click selects the row under it, unless that is selected already. */
+  function onTarget(row: string | null, e: React.MouseEvent) {
+    const id =
+      row !== null
+        ? Number(row)
+        : e.target instanceof HTMLCanvasElement
+          ? over.current
+          : null
+    // The menu key of the keyboard goes to the list itself.
+    if (id === null) return e.target === tree.current && marks.size > 0
+    if (marks.has(id)) return true
+    const list = tab === "files" ? hits : entries
+    const i = row === null ? -1 : list.findIndex((m) => m.id === id)
+    if (i >= 0) choose({}, i, list)
+    else void reveal(id)
+    return true
+  }
+
+  const copy = () =>
+    navigator.clipboard
+      .writeText(tops.map((m) => m.path).join("\r\n"))
+      .catch(onError)
+  const single = tops.length === 1 && !tops[0].fixed ? tops[0] : null
+  const explorer = () =>
+    single && void api.mapShow(token, single.id).catch(onError)
 
   function onHover(id: number | null) {
     if (over.current === id) return
     over.current = id
     if (id === null) return setHover(null)
     api
-      .mapView(token, id)
+      .mapView(token, id, disk)
       .then(
         (v) =>
-          over.current === id && setHover({ id, path: v.path, size: v.size })
+          over.current === id && setHover({ id, path: v.path, size: heft(v) })
       )
       .catch(() => {})
   }
 
+  function onFilesKey(e: React.KeyboardEvent) {
+    if (e.key === "Escape" && marks.size) clear()
+    else if (e.key === "Delete" && canRemove) removeMarked()
+    else return
+    e.preventDefault()
+  }
+
   function onKey(e: React.KeyboardEvent) {
+    // A tick box that was clicked keeps the focus and answers to Space itself.
+    if (e.key === " " && (e.target as HTMLElement).closest("[role=checkbox]"))
+      return
     const i = rows.findIndex((r) => r.part.id === picked)
     const go = (n: number) => {
       const next = rows[Math.max(0, Math.min(rows.length - 1, n))]
       if (!next) return
-      setPicked(next.part.id)
+      if (e.ctrlKey) setPicked(next.part.id)
+      else choose({ shiftKey: e.shiftKey }, rows.indexOf(next), entries)
       show(next.part.id)
     }
     if (e.key === "ArrowDown") go(i + 1)
@@ -480,254 +861,477 @@ export function DiskMap({
       if (open.has(row.part.id)) void toggle(row.part, false)
       else if (row.parent) go(rows.findIndex((r) => r.part.id === row.parent))
     } else if (e.key === "Enter" && chosen) void toggle(chosen)
-    else return
+    else if (e.key === " " && i >= 0) choose({ ctrlKey: true }, i, entries)
+    else return onFilesKey(e)
     e.preventDefault()
   }
 
   return (
     <>
       <header className="flex items-center gap-3 px-6 pt-5 pb-3">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Back to drives"
-          title="Back to drives"
-          onClick={onBack}
-        >
-          <ArrowLeftIcon />
-        </Button>
         <div className="min-w-0 flex-1">
           <h1
             data-screen-title
             tabIndex={-1}
             className="font-heading text-xl font-medium outline-none"
           >
-            {drive.slice(0, 2)}
+            {drive.slice(0, 2)} {here?.label}
           </h1>
           <p className="text-sm text-muted-foreground">
             {top
-              ? `${size(top.size)} in ${plural(top.files, "file")} and ${plural(top.folders, "folder")}`
+              ? `${size(heft(top))} in ${plural(top.files, "file")} and ${plural(top.folders, "folder")}`
               : "Opening"}
+            {disk &&
+              here &&
+              unseen !== null &&
+              unseen > (here.total - here.free) * 0.02 && (
+                <span className="max-[900px]:hidden">
+                  {`. Windows uses ${size(unseen)} more that can't be shown`}
+                </span>
+              )}
           </p>
         </div>
+        <ToggleGroup
+          aria-label="Measure"
+          variant="outline"
+          spacing={0}
+          value={[measure]}
+          onValueChange={(v) => v[0] && setMeasure(v[0] as typeof measure)}
+        >
+          <ToggleGroupItem
+            value="disk"
+            title="Room taken on the drive. Adds up to what Windows shows as used."
+          >
+            On disk
+          </ToggleGroupItem>
+          <ToggleGroupItem value="size" title="Size of the files themselves">
+            File size
+          </ToggleGroupItem>
+        </ToggleGroup>
         {newer && <Button onClick={onNewer}>Show the latest</Button>}
         <Button variant="outline" onClick={onRefresh}>
           <RefreshCwIcon data-icon="inline-start" />
           Read again
         </Button>
       </header>
-      <main className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-3">
-        <div className="flex min-h-0 flex-[1.15] gap-3">
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
-            <div
-              className={cn(
-                COLUMNS,
-                "border-b px-3 py-1.5 text-xs text-muted-foreground"
-              )}
+      <RowMenu
+        onTarget={onTarget}
+        menu={
+          <>
+            <ContextMenuItem disabled={!single} onClick={explorer}>
+              <FolderSearchIcon />
+              Show in File Explorer
+            </ContextMenuItem>
+            {tab === "files" && (
+              <ContextMenuItem
+                disabled={!single}
+                onClick={() => {
+                  setTab("folders")
+                  if (single) void reveal(single.id)
+                }}
+              >
+                <FolderTreeIcon />
+                Show in folders
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem disabled={!tops.length} onClick={copy}>
+              <CopyIcon />
+              {tops.length > 1
+                ? `Copy ${count(tops.length)} paths`
+                : "Copy path"}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant="destructive"
+              disabled={!canRemove}
+              onClick={removeMarked}
             >
-              <span>Name</span>
-              <span>Share of its folder</span>
-              <span className="text-right">Size</span>
-              <span className="text-right">Files</span>
-              <span className="text-right">Folders</span>
-            </div>
-            <div
-              ref={tree}
-              role="tree"
-              aria-label={`Folders on ${drive}`}
-              tabIndex={0}
-              onKeyDown={onKey}
-              className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-            >
-              {rows.map(({ part: p, level, of }) => (
-                <div
-                  key={p.id}
-                  data-id={p.id}
-                  role="treeitem"
-                  aria-level={level}
-                  aria-label={p.name}
-                  aria-selected={picked === p.id}
-                  aria-expanded={p.dir ? open.has(p.id) : undefined}
-                  onClick={() => setPicked(p.id)}
-                  onDoubleClick={() => void toggle(p)}
-                  className={cn(
-                    COLUMNS,
-                    "cursor-default px-3 py-1 text-sm hover:bg-muted/50",
-                    picked === p.id && "bg-muted hover:bg-muted"
-                  )}
+              <Trash2Icon />
+              {tops.length > 1
+                ? `Remove ${count(tops.length)} items`
+                : "Remove"}
+            </ContextMenuItem>
+          </>
+        }
+      >
+        <main className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-3">
+          <div className="flex min-h-0 flex-[1.15] gap-3">
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
+              <div className="flex items-center gap-2 border-b p-1.5">
+                <ToggleGroup
+                  aria-label="List"
+                  size="sm"
+                  spacing={0}
+                  value={[tab]}
+                  onValueChange={(v) => {
+                    if (!v[0]) return
+                    setTab(v[0])
+                    if (v[0] === "folders")
+                      for (const id of [...marks.keys()].slice(0, 50))
+                        void unfoldTo(id)
+                  }}
                 >
-                  <span
-                    className="flex min-w-0 items-center gap-1.5"
-                    style={{ paddingLeft: (level - 1) * 16 }}
+                  <ToggleGroupItem value="folders">Folders</ToggleGroupItem>
+                  <ToggleGroupItem value="files">Files</ToggleGroupItem>
+                </ToggleGroup>
+                {tab === "files" && (
+                  <InputGroup className="h-7 flex-1">
+                    <InputGroupAddon>
+                      <SearchIcon />
+                    </InputGroupAddon>
+                    <InputGroupInput
+                      ref={search}
+                      autoFocus
+                      aria-label="Find files"
+                      placeholder="Part of a name, or *.mp4"
+                      value={text}
+                      onChange={(e) => setText(e.target.value)}
+                    />
+                  </InputGroup>
+                )}
+                {only !== null && chart && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setOnly(null)}
                   >
-                    {p.dir && p.files + p.folders > 0 ? (
+                    Only .{chart.types[only]?.name}
+                    <XIcon data-icon="inline-end" />
+                  </Button>
+                )}
+                {tab === "files" && found && (
+                  <span className="ml-auto pr-1.5 text-xs whitespace-nowrap text-muted-foreground">
+                    {found.count > found.hits.length
+                      ? `${count(found.hits.length)} biggest of ${count(found.count)}`
+                      : plural(found.count, "match", "matches")}
+                    , {size(heft(found))}
+                  </span>
+                )}
+              </div>
+              {tab === "files" ? (
+                <ul
+                  aria-label="Files"
+                  onKeyDown={onFilesKey}
+                  className="min-h-0 flex-1 overflow-y-auto py-1"
+                >
+                  {found?.hits.map((f, i) => (
+                    <li
+                      key={f.id}
+                      data-row={f.id}
+                      className={cn(
+                        "group flex items-center gap-1.5 pl-3 hover:bg-muted/50",
+                        (marks.has(f.id) || isHeld(hits[i].path)) &&
+                          "bg-muted hover:bg-muted"
+                      )}
+                    >
+                      <Pick
+                        name={f.name}
+                        on={marks.has(f.id) || isHeld(hits[i].path)}
+                        show={marks.size > 1}
+                        onFlip={(keys) => choose(keys, i, hits)}
+                      />
                       <button
                         type="button"
-                        tabIndex={-1}
-                        aria-label={`${open.has(p.id) ? "Fold" : "Unfold"} ${p.name}`}
-                        className="rounded p-0.5 hover:bg-foreground/10"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void toggle(p)
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}
+                        aria-pressed={marks.has(f.id)}
+                        onClick={(e) => choose(e, i, hits)}
+                        className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-3 text-left text-sm outline-none focus-visible:underline"
                       >
-                        <ChevronRightIcon
-                          className={cn(
-                            "size-3.5",
-                            open.has(p.id) && "rotate-90"
-                          )}
-                        />
+                        {f.dir ? (
+                          <FolderIcon className="size-4 shrink-0" />
+                        ) : (
+                          <span
+                            className="size-3 shrink-0 rounded-sm"
+                            style={{ background: COLOURS[f.kind] ?? PLAIN }}
+                          />
+                        )}
+                        <span
+                          className="max-w-[45%] shrink-0 truncate"
+                          title={f.name}
+                        >
+                          {f.name}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                          title={f.folder}
+                        >
+                          {f.folder}
+                        </span>
+                        <span className="tabular-nums">{size(heft(f))}</span>
                       </button>
-                    ) : (
-                      <span className="w-[18px] shrink-0" />
+                    </li>
+                  ))}
+                  {found?.count === 0 && (
+                    <li className="px-3 py-2 text-sm text-muted-foreground">
+                      Nothing found on {drive.slice(0, 2)}
+                    </li>
+                  )}
+                </ul>
+              ) : (
+                <>
+                  <div
+                    className={cn(
+                      COLUMNS,
+                      "border-b px-3 py-1.5 text-xs text-muted-foreground"
                     )}
-                    {p.dir ? (
-                      <FolderIcon className="size-4 shrink-0" />
-                    ) : (
-                      <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate" title={p.name}>
-                      {p.name}
-                    </span>
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/20">
-                      <span
-                        className="block h-full rounded-full bg-foreground/70"
-                        style={{ width: `${of ? (p.size / of) * 100 : 0}%` }}
-                      />
-                    </span>
-                    <span className="w-12 text-right text-xs text-muted-foreground tabular-nums">
-                      {percent(p.size, of)}
-                    </span>
-                  </span>
-                  <span className="text-right tabular-nums">
-                    {size(p.size)}
-                  </span>
-                  <span className="text-right text-muted-foreground tabular-nums">
-                    {p.dir ? count(p.files) : ""}
-                  </span>
-                  <span className="text-right text-muted-foreground tabular-nums">
-                    {p.dir ? count(p.folders) : ""}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-          {chart && mode === "blocks" && (
-            <div className="hidden w-52 flex-col overflow-hidden rounded-xl border min-[900px]:flex">
-              <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
-                File types on {drive.slice(0, 2)}
-              </p>
-              <ul className="min-h-0 flex-1 overflow-y-auto px-3 py-1.5 text-sm">
-                {chart.types.map((t, i) => (
-                  <li
-                    key={t.name}
-                    className="flex items-center gap-2 py-0.5"
-                    title={plural(t.files, "file")}
                   >
+                    <span>Name</span>
+                    <span>Share of its folder</span>
+                    <span className="text-right">Size</span>
+                    <span className="text-right">Files</span>
+                    <span className="text-right">Folders</span>
+                  </div>
+                  <div
+                    ref={tree}
+                    role="tree"
+                    aria-multiselectable
+                    aria-activedescendant={row ? `row-${picked}` : undefined}
+                    aria-label={`Folders on ${drive}`}
+                    tabIndex={0}
+                    onKeyDown={onKey}
+                    className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+                  >
+                    {rows.map(({ part: p, level, of, held }, i) => (
+                      <div
+                        key={p.id}
+                        id={`row-${p.id}`}
+                        data-id={p.id}
+                        data-row={p.id}
+                        role="treeitem"
+                        aria-level={level}
+                        aria-label={p.name}
+                        aria-selected={held || marks.has(p.id)}
+                        aria-expanded={p.dir ? open.has(p.id) : undefined}
+                        onClick={(e) => choose(e, i, entries)}
+                        onDoubleClick={() => void toggle(p)}
+                        className={cn(
+                          COLUMNS,
+                          "group cursor-default px-3 py-1 text-sm hover:bg-muted/50",
+                          (held || marks.has(p.id)) &&
+                            "bg-muted hover:bg-muted",
+                          // Where the keyboard is, when that isn't the selection.
+                          picked === p.id &&
+                            !(marks.size === 1 && marks.has(p.id)) &&
+                            "ring-1 ring-foreground/25 ring-inset"
+                        )}
+                      >
+                        <span
+                          className="flex min-w-0 items-center gap-1.5"
+                          style={{ paddingLeft: (level - 1) * 16 }}
+                        >
+                          <Pick
+                            name={p.name}
+                            on={held || marks.has(p.id)}
+                            show={marks.size > 1}
+                            off={p.note === 2}
+                            onFlip={(keys) => choose(keys, i, entries)}
+                          />
+                          {p.dir && p.files + p.folders > 0 ? (
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              aria-label={`${open.has(p.id) ? "Fold" : "Unfold"} ${p.name}`}
+                              className="rounded p-0.5 hover:bg-foreground/10"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void toggle(p)
+                              }}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                            >
+                              <ChevronRightIcon
+                                className={cn(
+                                  "size-3.5",
+                                  open.has(p.id) && "rotate-90"
+                                )}
+                              />
+                            </button>
+                          ) : (
+                            <span className="w-[18px] shrink-0" />
+                          )}
+                          {p.dir ? (
+                            <FolderIcon className="size-4 shrink-0" />
+                          ) : (
+                            <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="truncate" title={p.name}>
+                            {p.name}
+                          </span>
+                        </span>
+                        <span className="flex items-center gap-2">
+                          <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/20">
+                            <span
+                              className="block h-full rounded-full bg-foreground/70"
+                              style={{
+                                width: `${of ? (heft(p) / of) * 100 : 0}%`,
+                              }}
+                            />
+                          </span>
+                          <span className="w-12 text-right text-xs text-muted-foreground tabular-nums">
+                            {percent(heft(p), of)}
+                          </span>
+                        </span>
+                        <span
+                          className="text-right tabular-nums"
+                          title={
+                            p.note === 1
+                              ? "The same file under another name. It is already counted there."
+                              : `${size(p.size)}, ${size(p.disk)} on disk`
+                          }
+                        >
+                          {p.note === 1 ? "counted" : size(heft(p))}
+                        </span>
+                        <span className="text-right text-muted-foreground tabular-nums">
+                          {p.dir ? count(p.files) : ""}
+                        </span>
+                        <span className="text-right text-muted-foreground tabular-nums">
+                          {p.dir ? count(p.folders) : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+            {chart && mode === "blocks" && (
+              <div className="hidden w-52 flex-col overflow-hidden rounded-xl border min-[900px]:flex">
+                <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+                  File types on {drive.slice(0, 2)}
+                </p>
+                <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5 text-sm">
+                  {chart.types.map((t, i) => (
+                    <li key={t.name}>
+                      <button
+                        type="button"
+                        aria-pressed={only === i}
+                        title={`${plural(t.files, "file")}. Click to show only these.`}
+                        onClick={() => setOnly((o) => (o === i ? null : i))}
+                        className="flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-muted"
+                      >
+                        <span
+                          className="size-3 shrink-0 rounded-sm"
+                          style={{ background: COLOURS[i] }}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          .{t.name}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {size(heft(t))}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  <li className="flex items-center gap-2 px-1.5 py-0.5">
                     <span
                       className="size-3 shrink-0 rounded-sm"
-                      style={{ background: COLOURS[i] }}
+                      style={{ background: PLAIN }}
                     />
-                    <span className="min-w-0 flex-1 truncate">.{t.name}</span>
-                    <span className="text-muted-foreground tabular-nums">
-                      {size(t.size)}
-                    </span>
+                    Everything else
                   </li>
-                ))}
-                <li className="flex items-center gap-2 py-0.5">
-                  <span
-                    className="size-3 shrink-0 rounded-sm"
-                    style={{ background: PLAIN }}
-                  />
-                  Everything else
-                </li>
-              </ul>
-            </div>
+                </ul>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+              {hover
+                ? `${hover.path}, ${size(hover.size)}`
+                : zoomed
+                  ? `Showing ${zoomed.path}`
+                  : ""}
+            </p>
+            {zoom !== 0 && (
+              <Button variant="outline" size="sm" onClick={() => setZoom(0)}>
+                Whole drive
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!chosen?.dir || chosen.id === zoom}
+              onClick={() => {
+                void load([chosen!.id])
+                setZoom(chosen!.id)
+              }}
+            >
+              Zoom in
+            </Button>
+            <ToggleGroup
+              aria-label="Chart"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              value={[mode]}
+              onValueChange={(v) => v[0] && setMode(v[0])}
+            >
+              <ToggleGroupItem value="blocks">Blocks</ToggleGroupItem>
+              <ToggleGroupItem value="pie">Pie</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+          <div className="min-h-0 flex-1">
+            {mode === "blocks" ? (
+              <Blocks
+                chart={chart}
+                only={only}
+                picked={picked}
+                onSize={(w, h) => setArea([w, h])}
+                onHover={onHover}
+                onPick={(id, more) => void reveal(id, more)}
+              />
+            ) : (
+              zoomed && (
+                <Pie
+                  disk={disk}
+                  view={zoomed}
+                  picked={picked}
+                  onPick={(id, more) => void reveal(id, more)}
+                />
+              )
+            )}
+          </div>
+        </main>
+      </RowMenu>
+      <footer className="flex items-center justify-between gap-4 border-t px-6 py-3">
+        <p
+          className="flex min-w-0 text-sm whitespace-pre text-muted-foreground"
+          title={tops.map((m) => m.path).join("\n") || undefined}
+        >
+          {tops.length === 1 ? (
+            // The name matters most, so a long path loses its middle.
+            <>
+              <span className="min-w-0 shrink-[1000] truncate">
+                {tops[0].path.slice(0, tops[0].path.lastIndexOf("\\") + 1)}
+              </span>
+              <span className="min-w-0 truncate">
+                {tops[0].path.slice(tops[0].path.lastIndexOf("\\") + 1)}
+              </span>
+            </>
+          ) : (
+            <span className="truncate">
+              {tops.length
+                ? `${count(tops.length)} selected, ${size(tops.reduce((n, m) => n + heft(m), 0))}`
+                : "Click a folder or a block to select it. Ctrl+click selects more."}
+            </span>
           )}
-        </div>
-        <div className="flex items-center gap-2">
-          <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-            {hover
-              ? `${hover.path}, ${size(hover.size)}`
-              : zoomed
-                ? `Showing ${zoomed.path}`
-                : ""}
-          </p>
-          {zoom !== 0 && (
-            <Button variant="outline" size="sm" onClick={() => setZoom(0)}>
-              Whole drive
+        </p>
+        <div className="flex shrink-0 gap-2">
+          {marks.size > 1 && (
+            <Button variant="ghost" size="lg" onClick={clear}>
+              Clear
             </Button>
           )}
           <Button
             variant="outline"
-            size="sm"
-            disabled={!chosen?.dir || chosen.id === zoom}
-            onClick={() => {
-              if (!views.has(chosen!.id)) void load([chosen!.id])
-              setZoom(chosen!.id)
-            }}
-          >
-            Zoom in
-          </Button>
-          <ToggleGroup
-            aria-label="Chart"
-            variant="outline"
-            size="sm"
-            spacing={0}
-            value={[mode]}
-            onValueChange={(v) => v[0] && setMode(v[0])}
-          >
-            <ToggleGroupItem value="blocks">Blocks</ToggleGroupItem>
-            <ToggleGroupItem value="pie">Pie</ToggleGroupItem>
-          </ToggleGroup>
-        </div>
-        <div className="min-h-0 flex-1">
-          {mode === "blocks" ? (
-            <Blocks
-              chart={chart}
-              picked={picked}
-              onSize={(w, h) => setArea([w, h])}
-              onHover={onHover}
-              onPick={(id) => void reveal(id)}
-            />
-          ) : (
-            zoomed && (
-              <Pie
-                view={zoomed}
-                picked={picked}
-                onPick={(id) => void reveal(id)}
-              />
-            )
-          )}
-        </div>
-      </main>
-      <footer className="flex items-center justify-between gap-4 border-t px-6 py-3">
-        <p
-          className="min-w-0 truncate text-sm text-muted-foreground"
-          title={chosenPath ?? undefined}
-        >
-          {chosenPath ?? "Click a folder or a block to select it."}
-        </p>
-        <div className="flex shrink-0 gap-2">
-          <Button
-            variant="outline"
             size="lg"
-            disabled={!chosen}
-            onClick={() =>
-              chosen && api.mapShow(token, chosen.id).catch(onError)
-            }
+            disabled={!single}
+            onClick={explorer}
           >
             <FolderSearchIcon data-icon="inline-start" />
-            Show
+            Show in Explorer
           </Button>
           <Button
             variant="destructive"
             size="lg"
-            disabled={!chosen}
-            onClick={() => chosen && onRemove(chosen.id, chosenPath!)}
+            disabled={!canRemove}
+            onClick={removeMarked}
           >
             <Trash2Icon data-icon="inline-start" />
             Remove

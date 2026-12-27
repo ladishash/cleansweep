@@ -4,8 +4,18 @@ import * as React from "react"
 import { TriangleAlertIcon, XIcon } from "lucide-react"
 
 import { Connected } from "@/components/connected"
-import { DiskMap, DrivePicker, type MapMemory } from "@/components/disk-map"
-import { Leftovers, OLD_LEFTOVERS, type Choices } from "@/components/leftovers"
+import {
+  DiskMap,
+  DriveBar,
+  DrivePicker,
+  type MapMemory,
+} from "@/components/disk-map"
+import {
+  Leftovers,
+  OLD_LEFTOVERS,
+  several,
+  type Choices,
+} from "@/components/leftovers"
 import { ProgramList } from "@/components/program-list"
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import {
@@ -83,6 +93,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     token: number
     drive: string
     memory: MapMemory
+    /** An entry the main window wants to see. */
+    goto?: number | null
   } | null>(null)
   // Answers that arrive after the user moved on are dropped.
   const turn = React.useRef(0)
@@ -161,54 +173,112 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
   function home() {
     go(base())
     void refresh()
+    if (disk)
+      api
+        .drives()
+        .then(setDrives)
+        .catch(() => {})
   }
 
+  // For the bar on the left, and what was unfolded on each drive.
+  const [drives, setDrives] = React.useState<Drive[]>([])
+  const memories = React.useRef(new Map<number, MapMemory>())
   const shownMap = React.useRef(map)
   React.useEffect(() => {
     shownMap.current = map
   }, [map])
-  const [newer, setNewer] = React.useState(0)
+  /** A fresher reading of a drive than the one that may be on screen. */
+  const [newer, setNewer] = React.useState({ drive: "", token: 0 })
+
+  /** Reads the drives in the background and tells when the open map is out of date. */
+  async function ahead() {
+    await api.mapAhead()
+    // Someone may already be looking at the saved map of a drive.
+    const open = shownMap.current
+    const newest = open && (await api.mapScan(open.drive, false))
+    if (newest && newest.token !== open.token)
+      setNewer({ drive: open.drive, token: newest.token })
+    const now = await api.drives()
+    setDrives(now)
+    return now
+  }
 
   async function chooseDrive() {
     fromMap.current = false
     const mine = go({ at: "drives", drives: [] })
     try {
       const drives = await api.drives()
+      setDrives(drives)
       if (mine === turn.current) setScreen({ at: "drives", drives })
-      await api.mapAhead()
-      // Someone may already be looking at the saved map of a drive.
-      const open = shownMap.current
-      const newest = open && (await api.mapScan(open.drive, false))
-      if (newest && newest.token !== open.token) setNewer(newest.token)
-      const now = await api.drives()
+      const now = await ahead()
       if (mine === turn.current) setScreen({ at: "drives", drives: now })
     } catch (e) {
       setError(errorText(e))
     }
   }
 
-  const start = React.useRef(chooseDrive)
+  /** The main window asked for a folder. */
+  async function openAt(path: string) {
+    // What is being removed right now has to finish first.
+    if (working.current || screen.at === "uninstalling")
+      return setError("Finish what is open here first.")
+    const drive = path.slice(0, 3).toUpperCase()
+    const token = await openMap(drive)
+    if (token === undefined) return
+    const id = await api.mapLocate(token, path).catch(() => null)
+    if (id) setMap((m) => m && (m.token === token ? { ...m, goto: id } : m))
+    else
+      setError(
+        `${path} isn't on this map yet. Click Read again to look for it.`
+      )
+  }
+
+  const start = React.useRef(async (first: boolean) => {
+    void first
+  })
   React.useEffect(() => {
-    if (disk) void start.current()
+    start.current = async (first) => {
+      const path = await api.takeGoto().catch(() => null)
+      if (!path) return first ? void chooseDrive() : undefined
+      await openAt(path)
+      if (first) await ahead().catch(showError)
+    }
+  })
+  React.useEffect(() => {
+    if (!disk) return
+    void start.current(true)
+    const off = api.onGoto(() => void start.current(false))
+    return () => void off.then((f) => f())
   }, [disk])
 
   async function openMap(drive: string, again = false) {
     const mine = go({ at: "mapping", drive })
     try {
       const info = await api.mapScan(drive, again)
-      if (!info || mine !== turn.current) return
+      if (!info) return
+      if (mine !== turn.current) {
+        // Meanwhile the older map of this drive was opened again.
+        const open = shownMap.current
+        if (open?.drive === drive && info.token > open.token)
+          setNewer({ drive, token: info.token })
+        return
+      }
       // The same map as before opens the way it was left.
-      setMap((old) =>
-        old?.token === info.token
-          ? old
-          : {
-              token: info.token,
-              drive,
-              memory: { open: [], picked: null, zoom: 0 },
-            }
-      )
+      const memory = memories.current.get(info.token) ?? {
+        open: [],
+        picked: null,
+        zoom: 0,
+      }
+      memories.current.set(info.token, memory)
+      setMap({ token: info.token, drive, memory })
+      // Deleting and reading change how much is free.
+      api
+        .drives()
+        .then(setDrives)
+        .catch(() => {})
       fromMap.current = true
       setScreen({ at: "map" })
+      return info.token
     } catch (e) {
       if (mine !== turn.current) return
       void chooseDrive()
@@ -249,6 +319,9 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     }
   }
 
+  /** What was selected in the disk map, for a second scan. */
+  const selected = React.useRef({ token: 0, ids: [] as number[] })
+
   const scan = React.useCallback(
     async (
       app: App,
@@ -260,7 +333,12 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
         const result =
           app.id === OLD_LEFTOVERS.id
             ? await api.scanOrphans()
-            : await api.scan(app.id, folder?.id)
+            : app.id === "several"
+              ? await api.scanPicked(
+                  selected.current.token,
+                  selected.current.ids
+                )
+              : await api.scan(app.id, folder?.id)
         if (mine === turn.current)
           setScreen({
             at: "leftovers",
@@ -379,7 +457,9 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
       className="flex h-svh flex-col select-none"
       // The second half of a double-click must not press a button on the next screen. Keyboard clicks have detail 0.
       onClickCapture={(e) => {
-        if (e.detail > 0 && Date.now() - changedAt.current < 350) {
+        // The drive bar stays where it is, so nothing there can be hit by accident.
+        const bar = (e.target as HTMLElement).closest("nav")
+        if (!bar && e.detail > 0 && Date.now() - changedAt.current < 350) {
           e.preventDefault()
           e.stopPropagation()
         }
@@ -420,33 +500,50 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
           </Alert>
         </div>
       )}
-      {screen.at === "mapping" && (
-        <Mapping
-          drive={screen.drive}
-          onCancel={() => {
-            void api.mapCancel()
-            void chooseDrive()
-          }}
-        />
-      )}
       {screen.at === "drives" && (
         <DrivePicker drives={screen.drives} onPick={(d) => void openMap(d)} />
       )}
-      {screen.at === "map" && map && (
-        <DiskMap
-          key={map.token}
-          token={map.token}
-          drive={map.drive}
-          newer={newer > map.token}
-          onNewer={() => void openMap(map.drive)}
-          memory={map.memory}
-          onRefresh={() => void openMap(map.drive, true)}
-          onRemove={(id, path) =>
-            void look(path, undefined, () => api.mapTrace(map.token, id))
-          }
-          onBack={() => void chooseDrive()}
-          onError={showError}
-        />
+      {(screen.at === "mapping" || (screen.at === "map" && map)) && (
+        <div className="flex min-h-0 flex-1">
+          <DriveBar
+            drives={drives}
+            drive={screen.at === "mapping" ? screen.drive : map!.drive}
+            onPick={(d) => void openMap(d)}
+          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            {screen.at === "mapping" ? (
+              <Mapping
+                drive={screen.drive}
+                onCancel={() => {
+                  void api.mapCancel()
+                  void chooseDrive()
+                }}
+              />
+            ) : (
+              <DiskMap
+                key={map!.token}
+                token={map!.token}
+                drive={map!.drive}
+                drives={drives}
+                newer={newer.drive === map!.drive && newer.token > map!.token}
+                onNewer={() => void openMap(map!.drive)}
+                memory={map!.memory}
+                onRefresh={() => void openMap(map!.drive, true)}
+                onRemove={(ids, path) => {
+                  if (ids.length === 1)
+                    return void look(path, undefined, () =>
+                      api.mapTrace(map!.token, ids[0])
+                    )
+                  selected.current = { token: map!.token, ids }
+                  void scan(several(ids.length))
+                }}
+                onError={showError}
+                goto={map!.goto ?? null}
+                onWent={() => setMap((m) => m && { ...m, goto: null })}
+              />
+            )}
+          </div>
+        </div>
       )}
       {screen.at === "list" && (
         <ProgramList
@@ -456,6 +553,13 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
           onPick={(app) => ask(app)}
           onFolder={pickFolder}
           onOld={() => void scan(OLD_LEFTOVERS)}
+          onShow={(app) =>
+            (app.kind === "store"
+              ? api.showStoreData(app.id)
+              : api.showApp(app.id)
+            ).catch(showError)
+          }
+          onLocate={(dir) => api.showInMap(dir).catch(showError)}
           onMap={() => api.openDisk().catch(showError)}
           onUpdate={() => void checkUpdate()}
           update={update?.version ?? null}
@@ -502,7 +606,9 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
           title={
             screen.app.id === OLD_LEFTOVERS.id
               ? "Looking for old leftovers"
-              : `Looking for leftovers of ${screen.app.name}`
+              : screen.app.id === "several"
+                ? `Looking at ${screen.app.name}`
+                : `Looking for leftovers of ${screen.app.name}`
           }
           text={
             screen.app.id === OLD_LEFTOVERS.id
@@ -528,6 +634,7 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
           onBack={home}
           back={back}
           onShow={(id) => api.showItem(screen.scan.token, id).catch(showError)}
+          onLocate={disk ? undefined : (p) => api.showInMap(p).catch(showError)}
         />
       )}
       {screen.at === "done" && (
@@ -583,10 +690,17 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
             <AlertDialogDescription>
               {asked?.kind === "store" ? (
                 <StoreWarning key={asked.id} app={asked} folder={askedFolder} />
+              ) : asked?.place === "gone" && !asked.hasUninstaller ? (
+                `Its folder ${asked.dir} no longer exists, so it was probably deleted by hand. CleanSweep looks for what is left of it, such as its entry in this list.`
               ) : asked?.hasUninstaller ? (
                 `Its own uninstaller opens first. After that, CleanSweep shows what was left behind${askedFolder ? `, together with ${askedFolder.dir}` : ""}, and you choose what to remove.`
               ) : (
                 `It has no working uninstaller, so CleanSweep looks for its files and registry entries instead${askedFolder ? `, together with ${askedFolder.dir}` : ""}. You choose what to remove.`
+              )}
+              {asked?.place === "here" && asked.dir && (
+                <span className="mt-2 block break-all select-text">
+                  It is in {asked.dir}
+                </span>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -599,7 +713,9 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
               >
                 {asked?.hasUninstaller
                   ? "Only find leftovers"
-                  : "Find its files"}
+                  : asked?.place === "gone"
+                    ? "Find what's left"
+                    : "Find its files"}
               </AlertDialogAction>
             )}
             {asked?.hasUninstaller && (
@@ -827,7 +943,8 @@ function Done({
   onBackup: () => void
 }) {
   const failed = report.failed.length
-  const old = app.id === OLD_LEFTOVERS.id
+  // Neither has one name that could be "cleaned up".
+  const old = app.id === OLD_LEFTOVERS.id || app.id === "several"
   const title =
     old && removed.length
       ? `Removed ${plural(removed.length, "item")}`

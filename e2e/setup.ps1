@@ -12,6 +12,8 @@ if ($Remove) {
     foreach ($p in $made) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force; "removed $p" } }
     foreach ($k in $un, "$sw\Quux Test Labs") { if (Test-Path $k) { Remove-Item $k -Recurse; "removed $k" } }
     Remove-ItemProperty $run -Name 'ZorbexTest', 'ZorbexNeighbour' -ErrorAction SilentlyContinue
+    # The folder the disk map test puts on a drive.
+    foreach ($d in Get-PSDrive -PSProvider FileSystem) { foreach ($n in 'Zorbex Map Test', 'Zorbex Map Test 2') { $p = Join-Path $d.Root $n; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force; "removed $p" } } }
     'E2E CLEAN'; exit
 }
 function New-File($p) { New-Item -ItemType Directory -Force (Split-Path $p) | Out-Null; Set-Content -LiteralPath $p 'test' }

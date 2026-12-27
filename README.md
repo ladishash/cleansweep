@@ -25,6 +25,10 @@ entries, firewall rules, services and scheduled tasks. You decide what goes.
 
 ![Leftovers of a game, with its saves listed separately](docs/leftovers.png)
 
+Don't recognise a program? The folder button next to it opens the folder it's in. Right-click it to see that folder on
+the disk map or copy its path. If you already deleted the folder by hand, the list says so and shows where it was.
+CleanSweep can then clear the rest, including the dead entry in the list.
+
 Steam games and Microsoft Store apps are in the list too. Windows deletes a Store app's data along with the app, and
 you can't get that data back. CleanSweep warns you before you confirm.
 
@@ -37,11 +41,21 @@ types in it and tells you which program it came from. You can remove only the fo
 
 ## See what takes up space
 
-Disk map opens in its own window, so you can keep working in the program list. Choose a drive and unfold its folders to
-see the size and the number of files and folders in each one. Every coloured block below the list is a file. Click one
-to find it in the list.
+Disk map opens in its own window, so you can keep working in the program list. Unfold folders to see the size and the
+number of files and folders in each one. Every coloured block below the list is a file. Click one to find it in the
+list, and click a drive on the left to switch to it.
 
 ![The disk map of a drive](docs/disk-map.png)
+
+The Files tab starts with the biggest files on the drive. Type part of a name to search, or `*.mp4` for one file type.
+Clicking a file type on the right shows only its blocks and files.
+
+To remove several things at once, tick their boxes, or use Ctrl+click and Shift+click. CleanSweep checks each one the
+same way as a single folder. It leaves out folders of installed programs and tells you why. Right-click anything to show
+it in File Explorer, copy its path or remove it.
+
+Sizes show the room a file takes on the disk, as Windows counts it. A file with several names counts once, and a
+OneDrive file that's only online takes no space. File size shows the other number.
 
 The first look at a drive with a million files took 6 to 8 seconds on the PC I built this on. After that, the drive opens
 right away, and CleanSweep reads it again in the background.

@@ -46,5 +46,8 @@ await until("disk map", `!!document.querySelector("[role=treeitem]")`, 120000)
 const seconds = (Date.now() - m) / 1000
 check(seconds < 40, `disk map with admin rights in ${seconds.toFixed(1)} s: ${await js(`document.querySelector("header p").innerText`)}`)
 await shot("admin-map")
+// "On disk" has to add up to what Windows calls used.
+const sum = await js(`(async () => { const i = window.__TAURI_INTERNALS__.invoke, out = []; for (const d of await i("drives")) { const m = await i("map_scan", { drive: d.path, again: false }); const v = await i("map_view", { token: m.token, id: 0, disk: true }); out.push([d.path, v.disk, d.total - d.free, v.size]) } return out })()`)
+for (const [d, disk, used, files] of sum) check(Math.abs(disk - used) / used < 0.03, `${d} ${(disk / 2 ** 30).toFixed(1)} GB on disk, Windows says ${(used / 2 ** 30).toFixed(1)} GB (files ${(files / 2 ** 30).toFixed(1)} GB)`)
 check(problems_().length === 0, `no errors in the window ${problems_().join(" | ")}`)
 close()

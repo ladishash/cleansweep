@@ -45,3 +45,4 @@ next-env.d.ts
 /CleanSweep-new.exe
 /AGENTS.md
 /CLAUDE.md
+/e2e/run.log

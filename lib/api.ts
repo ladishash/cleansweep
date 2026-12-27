@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 
 export type App = {
   id: string
@@ -6,6 +7,8 @@ export type App = {
   publisher: string
   version: string
   dir: string | null
+  /** Whether that folder still exists. "away": its drive isn't connected. */
+  place: "unknown" | "here" | "gone" | "away"
   size: number
   installed: string
   kind: "desktop" | "steam" | "store" | "folder"
@@ -72,17 +75,39 @@ export type MapPart = {
   id: number
   name: string
   size: number
+  /** Room it takes on the disk. */
+  disk: number
   files: number
   folders: number
   dir: boolean
+  /** 1: another name of a file that is counted elsewhere. 2: the drive's own tables, nothing to remove. */
+  note: number
+}
+
+/** The biggest matches, and how many there are in all. */
+export type MapFound = {
+  hits: {
+    id: number
+    name: string
+    folder: string
+    size: number
+    disk: number
+    dir: boolean
+    kind: number
+  }[]
+  count: number
+  size: number
+  disk: number
 }
 
 export type MapView = {
   id: number
   path: string
   size: number
+  disk: number
   files: number
   folders: number
+  note: number
   /** Folders from the drive down to this entry, itself included. */
   way: number[]
   /** Biggest first. `hidden` tells how many smaller ones are left out. */
@@ -100,7 +125,7 @@ export type MapChart = {
     type: number,
   ][]
   folders: [id: number, x: number, y: number, w: number, h: number][]
-  types: { name: string; size: number; files: number }[]
+  types: { name: string; size: number; disk: number; files: number }[]
   width: number
   height: number
 }
@@ -121,6 +146,8 @@ async function call<T>(
 
 export const api = {
   listApps: () => call<App[]>("list_apps"),
+  /** Opens its folder, or the closest one around it that still exists. */
+  showApp: (id: string) => call<void>("show_app", { id }),
   appIcon: (id: string) => call<string | null>("app_icon", { id }),
   pickFolder: () => call<string | null>("pick_folder"),
   /** Without an id: the folder that was just picked. */
@@ -142,6 +169,14 @@ export const api = {
   showItem: (scan: number, id: number) => call<void>("show_item", { scan, id }),
   /** Opens the disk map in its own window. */
   openDisk: () => call<void>("open_disk"),
+  /** Opens the disk map at this folder. */
+  showInMap: (path: string) => call<void>("show_in_map", { path }),
+  /** For the disk map window: the folder it should show, if there is one. */
+  takeGoto: () => call<string | null>("take_goto"),
+  onGoto: (then: () => void) =>
+    isTauri() ? listen("goto", then) : Promise.resolve(() => {}),
+  mapLocate: (token: number, path: string) =>
+    call<number | null>("map_locate", { token, path }),
   drives: () => call<Drive[]>("drives"),
   /** Reads every drive in the background, when that is quick. */
   mapAhead: () => call<void>("map_ahead"),
@@ -153,10 +188,20 @@ export const api = {
     }),
   mapProgress: () => call<[files: number, bytes: number]>("map_progress"),
   mapCancel: () => call<void>("map_cancel"),
-  mapView: (token: number, id: number) =>
-    call<MapView>("map_view", { token, id }),
-  mapChart: (token: number, id: number, width: number, height: number) =>
-    call<MapChart>("map_chart", { token, id, width, height }),
+  mapView: (token: number, id: number, disk: boolean) =>
+    call<MapView>("map_view", { token, id, disk }),
+  mapFind: (token: number, text: string, kind: number | null, disk: boolean) =>
+    call<MapFound>("map_find", { token, text, kind, disk }),
+  mapChart: (
+    token: number,
+    id: number,
+    width: number,
+    height: number,
+    disk: boolean
+  ) => call<MapChart>("map_chart", { token, id, width, height, disk }),
+  /** Several files and folders of the map at once. */
+  scanPicked: (token: number, ids: number[]) =>
+    call<Scan>("scan_picked", { token, ids }),
   mapTrace: (token: number, id: number) =>
     call<Trace>("map_trace", { token, id }),
   mapShow: (token: number, id: number) => call<void>("map_show", { token, id }),

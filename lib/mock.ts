@@ -2,6 +2,7 @@ import type {
   App,
   Item,
   MapChart,
+  MapFound,
   MapPart,
   MapView,
   Report,
@@ -26,6 +27,7 @@ const app = (
   installed,
   kind,
   hasUninstaller: name !== "Old Tool",
+  place: name === "Moss Kingdom" ? "gone" : "here",
   programsInside: 0,
 })
 
@@ -214,6 +216,10 @@ export async function mock(
         ],
         programs: [],
       } satisfies Trace
+    case "take_goto":
+      return location.hash === "#goto" ? "f:\\Games\\Dune Racer 2" : null
+    case "map_locate":
+      return 11
     case "open_disk":
       window.open("/disk")
       return
@@ -239,7 +245,7 @@ export async function mock(
           path: "F:\\",
           label: "Games",
           total: 5.1e11,
-          free: 2.3e11,
+          free: 368000000000,
           read: 240,
         },
       ]
@@ -260,6 +266,8 @@ export async function mock(
         id,
         name,
         size: size * gb,
+        disk: size * gb * 0.97,
+        note: 0,
         files: files || 1,
         folders,
         dir: files > 0,
@@ -276,7 +284,13 @@ export async function mock(
         part(4, "Videos", 2, 12861, 930),
         part(5, "Glasswing CAD", 0.14, 757, 60),
       ]
-      const base = { files: 67870, folders: 5053, hidden: 0 }
+      const base = {
+        disk: 131 * gb,
+        note: 0,
+        files: 67870,
+        folders: 5053,
+        hidden: 0,
+      }
       if (args?.id === 1)
         return {
           ...base,
@@ -354,11 +368,44 @@ export async function mock(
         ].map((name, i) => ({
           name,
           size: 4.4e10 / (i + 1) ** 1.4,
+          disk: 4.3e10 / (i + 1) ** 1.4,
           files: 900 * i + 3,
         })),
         width: w,
         height: h,
       } satisfies MapChart
+    }
+    case "map_find": {
+      const all = [
+        "dune-world.pak",
+        "dune-cars.pak",
+        "orchard.bin",
+        "holiday.mp4",
+        "moss-audio.wav",
+        "backup-2025.zip",
+        "setup.iso",
+        "renders.psd",
+      ]
+      const text = String(args?.text ?? "")
+        .replace("*", "")
+        .toLowerCase()
+      const hits = all
+        .filter((n) => n.includes(text))
+        .map((name, i) => ({
+          id: 100 + i,
+          name,
+          folder: "F:\\Games\\Dune Racer 2",
+          size: 9e9 / (i + 1),
+          disk: 9e9 / (i + 1),
+          dir: false,
+          kind: i,
+        }))
+      return {
+        hits,
+        count: hits.length,
+        size: 2e10,
+        disk: 2e10,
+      } satisfies MapFound
     }
     case "check_update":
       if (location.hash !== "#update") return null
@@ -415,6 +462,14 @@ export async function mock(
     case "uninstall_status":
       polls++
       return { installed: polls < 4, running: polls < 3, error: null }
+    case "scan_picked":
+      await wait(700)
+      return {
+        token: 1,
+        items: items.slice(0, 4),
+        notes: ["Left F:\\Steam alone because it also holds Dune Racer 2."],
+        stillInstalled: false,
+      } satisfies Scan
     case "scan_leftovers":
       await wait(700)
       return {

@@ -5,6 +5,8 @@ import {
   ArrowLeftIcon,
   FolderSearchIcon,
   RefreshCwIcon,
+  ChartPieIcon,
+  CopyIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react"
@@ -22,6 +24,8 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { RowMenu } from "@/components/row-menu"
+import { ContextMenuItem } from "@/components/ui/context-menu"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Empty,
@@ -62,12 +66,20 @@ export const OLD_LEFTOVERS: App = {
   publisher: "",
   version: "",
   dir: null,
+  place: "unknown",
   size: 0,
   installed: "",
   kind: "folder",
   hasUninstaller: false,
   programsInside: 0,
 }
+
+/** Several files and folders picked in the disk map. */
+export const several = (n: number): App => ({
+  ...OLD_LEFTOVERS,
+  id: "several",
+  name: `${n} selected items`,
+})
 
 /** Longer groups start folded, so a long registry list doesn't bury the rest. */
 const FOLD_AT = 12
@@ -95,6 +107,7 @@ export function Leftovers({
   onRemove,
   onRescan,
   onShow,
+  onLocate,
   onBack,
   back,
 }: {
@@ -108,6 +121,8 @@ export function Leftovers({
   onRemove: (ids: number[]) => void
   onRescan: () => void
   onShow: (id: number) => void
+  /** Shows a folder on the disk map. Only in the main window. */
+  onLocate?: (path: string) => void
   onBack: () => void
   /** Where "back" leads. */
   back: string
@@ -125,6 +140,8 @@ export function Leftovers({
       )
   )
   const [asking, setAsking] = React.useState(false)
+  /** The row of the right-click menu. */
+  const [target, setTarget] = React.useState<Item | null>(null)
   const [unfolded, setUnfolded] = React.useState<string[]>([])
 
   const set = (ids: number[], on: boolean) => {
@@ -169,7 +186,11 @@ export function Leftovers({
             className="truncate font-heading text-xl font-medium outline-none"
             title={app.name}
           >
-            {old ? app.name : `Leftovers of ${app.name}`}
+            {old
+              ? app.name
+              : app.id === "several"
+                ? `Remove ${app.name}`
+                : `Leftovers of ${app.name}`}
           </h1>
           <p className="text-sm text-muted-foreground">
             {scan.items.length
@@ -216,7 +237,9 @@ export function Leftovers({
         {scan.items.length === 0 && (
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>No leftovers</EmptyTitle>
+              <EmptyTitle>
+                {app.id === "several" ? "Nothing to remove" : "No leftovers"}
+              </EmptyTitle>
               <EmptyDescription>
                 {old
                   ? "CleanSweep found no folders or registry entries of programs that are gone."
@@ -228,90 +251,134 @@ export function Leftovers({
             </EmptyContent>
           </Empty>
         )}
-        {GROUPS.map((g) => {
-          const items = scan.items.filter(g.has)
-          if (!items.length) return null
-          const on = items.filter((i) => picked.has(i.id)).length
-          const folded = items.length > FOLD_AT && !unfolded.includes(g.title)
-          const shown = folded ? items.slice(0, 6) : items
-          return (
-            <section key={g.title} className="flex flex-col gap-2">
-              <label className="flex items-center gap-3 px-3.5">
-                <Checkbox
-                  aria-label={`Select all: ${g.title}`}
-                  disabled={removing}
-                  checked={on === items.length}
-                  indeterminate={on > 0 && on < items.length}
-                  onCheckedChange={() =>
-                    set(
-                      items.map((i) => i.id),
-                      on !== items.length
+        <RowMenu
+          onTarget={(row) => {
+            const item = scan.items.find((i) => String(i.id) === row)
+            if (item) setTarget(item)
+            return !!item
+          }}
+          menu={
+            target && (
+              <>
+                {isFile(target) && (
+                  <ContextMenuItem onClick={() => onShow(target.id)}>
+                    <FolderSearchIcon />
+                    Show in File Explorer
+                  </ContextMenuItem>
+                )}
+                {isFile(target) && onLocate && (
+                  <ContextMenuItem onClick={() => onLocate(target.path)}>
+                    <ChartPieIcon />
+                    Show in disk map
+                  </ContextMenuItem>
+                )}
+                <ContextMenuItem
+                  onClick={() =>
+                    void navigator.clipboard.writeText(
+                      isFile(target) ? target.path : label(target)
                     )
                   }
-                />
-                <h2 className="text-sm font-medium">{g.title}</h2>
-                <span className="text-sm text-muted-foreground">{g.hint}</span>
-              </label>
-              <ul className="divide-y rounded-2xl border">
-                {shown.map((i) => (
-                  <li
-                    key={i.id}
-                    className="flex items-center gap-3 px-3.5 py-2.5"
-                  >
-                    <Checkbox
-                      id={`item-${i.id}`}
-                      disabled={removing}
-                      checked={picked.has(i.id)}
-                      onCheckedChange={(c) => set([i.id], c)}
-                    />
-                    <label htmlFor={`item-${i.id}`} className="min-w-0 flex-1">
-                      <span className="block text-sm break-all select-text">
-                        {label(i)}
+                >
+                  <CopyIcon />
+                  {isFile(target) ? "Copy path" : "Copy name"}
+                </ContextMenuItem>
+              </>
+            )
+          }
+        >
+          {GROUPS.map((g) => {
+            const items = scan.items.filter(g.has)
+            if (!items.length) return null
+            const on = items.filter((i) => picked.has(i.id)).length
+            const folded = items.length > FOLD_AT && !unfolded.includes(g.title)
+            const shown = folded ? items.slice(0, 6) : items
+            return (
+              <section key={g.title} className="flex flex-col gap-2">
+                <label className="flex items-center gap-3 px-3.5">
+                  <Checkbox
+                    aria-label={`Select all: ${g.title}`}
+                    disabled={removing}
+                    checked={on === items.length}
+                    indeterminate={on > 0 && on < items.length}
+                    onCheckedChange={() =>
+                      set(
+                        items.map((i) => i.id),
+                        on !== items.length
+                      )
+                    }
+                  />
+                  <h2 className="text-sm font-medium">{g.title}</h2>
+                  <span className="text-sm text-muted-foreground">
+                    {g.hint}
+                  </span>
+                </label>
+                <ul className="divide-y rounded-2xl border">
+                  {shown.map((i) => (
+                    <li
+                      key={i.id}
+                      data-row={i.id}
+                      className="flex items-center gap-3 px-3.5 py-2.5"
+                    >
+                      <Checkbox
+                        id={`item-${i.id}`}
+                        disabled={removing}
+                        checked={picked.has(i.id)}
+                        onCheckedChange={(c) => set([i.id], c)}
+                      />
+                      <label
+                        htmlFor={`item-${i.id}`}
+                        className="min-w-0 flex-1"
+                      >
+                        <span className="block text-sm break-all select-text">
+                          {label(i)}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {i.reason}
+                        </span>
+                      </label>
+                      {!i.sure && !i.saves && !old && (
+                        <Badge variant="outline">Check first</Badge>
+                      )}
+                      <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
+                        {formatSize(i.size)}
                       </span>
-                      <span className="block text-xs text-muted-foreground">
-                        {i.reason}
-                      </span>
-                    </label>
-                    {!i.sure && !i.saves && !old && (
-                      <Badge variant="outline">Check first</Badge>
-                    )}
-                    <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
-                      {formatSize(i.size)}
-                    </span>
-                    {isFile(i) && (
+                      {isFile(i) && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Show ${i.path} in Explorer`}
+                          title="Show in Explorer"
+                          onClick={() => onShow(i.id)}
+                        >
+                          <FolderSearchIcon />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                  {folded && (
+                    <li className="px-3.5 py-2">
                       <Button
                         variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Show ${i.path} in Explorer`}
-                        title="Show in Explorer"
-                        onClick={() => onShow(i.id)}
+                        size="sm"
+                        onClick={() => {
+                          setUnfolded((u) => [...u, g.title])
+                          // The button disappears, so move on to the first row it showed.
+                          const next = `item-${items[6].id}`
+                          setTimeout(() =>
+                            document.getElementById(next)?.focus()
+                          )
+                        }}
                       >
-                        <FolderSearchIcon />
+                        Show all {items.length}
+                        {on > 0 && `, ${on} ticked`}
                       </Button>
-                    )}
-                  </li>
-                ))}
-                {folded && (
-                  <li className="px-3.5 py-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setUnfolded((u) => [...u, g.title])
-                        // The button disappears, so move on to the first row it showed.
-                        const next = `item-${items[6].id}`
-                        setTimeout(() => document.getElementById(next)?.focus())
-                      }}
-                    >
-                      Show all {items.length}
-                      {on > 0 && `, ${on} ticked`}
-                    </Button>
-                  </li>
-                )}
-              </ul>
-            </section>
-          )
-        })}
+                    </li>
+                  )}
+                </ul>
+              </section>
+            )
+          })}
+        </RowMenu>
       </main>
       {scan.items.length > 0 && (
         <footer className="flex items-center justify-between gap-4 border-t page-x py-4">

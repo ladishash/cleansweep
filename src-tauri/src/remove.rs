@@ -192,8 +192,11 @@ fn files(guard: &Guard, items: &[&&Item], owner: isize) -> HashMap<usize, Result
             match guard.check(p) { Ok(()) => todo.push((i.id, p.clone())), Err(e) => { out.insert(i.id, Err(format!("Kept because {e}"))); } }
         }
     }
-    let paths: Vec<PathBuf> = todo.iter().map(|t| t.1.clone()).collect();
-    for ((id, path), result) in todo.into_iter().zip(win::recycle(&paths, owner)) {
+    // Two items can share a file. Windows would report the second one as deleted for good.
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let at: Vec<usize> = todo.iter().map(|(_, p)| paths.iter().position(|x| x == p).unwrap_or_else(|| { paths.push(p.clone()); paths.len() - 1 })).collect();
+    let results = win::recycle(&paths, owner);
+    for ((id, path), result) in todo.into_iter().zip(at.into_iter().map(|n| results[n].clone())) {
         let Some(slot) = out.get_mut(&id) else { continue };
         match (result, &slot) {
             (Err(e), Ok(_)) => *slot = Err(if items.iter().any(|i| i.id == id && i.parts.is_some()) { format!("{}: {e}", path.display()) } else { e }),

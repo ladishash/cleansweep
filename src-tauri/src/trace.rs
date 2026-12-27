@@ -5,6 +5,7 @@ use crate::guard;
 use crate::names;
 use crate::reg;
 use crate::scan;
+use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub struct Trace {
     /// Names of the folders inside that each hold a program of their own.
     pub programs: Vec<String>,
 }
+
+const NAMED_AFTER: &str = "The folder is named after it";
 
 /// File types that say nothing about which program made them.
 const COMMON: &[&str] = &[
@@ -110,7 +113,7 @@ pub fn trace(env: &Env, dir: &Path, all: &[App]) -> Option<Trace> {
         // Most project files carry the program's name: .kicad_pro, .blend, .capcut
         for e in &inside.exts { if names::norm(e).starts_with(&name) { add(&a.id, Relation::Made, format!("Its .{e} files belong to it")) } }
         if known.is_none() && children.contains(&name) { add(&a.id, Relation::Made, "It holds a folder named after it".into()) }
-        if known.is_none() && blocked.is_none() && named_after(&app.name, &name) { add(&a.id, Relation::Made, "The folder is named after it".into()) }
+        if known.is_none() && blocked.is_none() && named_after(&app.name, &name) { add(&a.id, Relation::Made, NAMED_AFTER.into()) }
     }
     for e in &inside.exts {
         let Some(exe) = opener(env, e) else { continue };
@@ -133,6 +136,46 @@ pub fn trace(env: &Env, dir: &Path, all: &[App]) -> Option<Trace> {
     if programs.len() < 2 || known.is_some() || has_exe(dir) { programs.clear() }
     let app = blocked.is_none().then(|| App { programs_inside: programs.len(), ..app });
     Some(Trace { programs, app, blocked, path: dir.to_string_lossy().into_owned(), links })
+}
+
+/// Several files and folders picked at once. Each is checked like a single one. What needs a closer look stays out, with the reason.
+pub fn several(env: &Env, picked: &[PathBuf], all: &[App]) -> scan::Scan {
+    let mut out = scan::Scan::default();
+    let mut seen: Vec<String> = Vec::new();
+    let mut todo: Vec<(String, &PathBuf)> = picked.iter().filter_map(|p| Some((guard::key(p)?, p))).collect();
+    for p in picked.iter().filter(|p| guard::key(p).is_none()) { out.notes.push(format!("Left {} alone because it is not a normal path.", p.display())) }
+    // Shorter first, so a folder comes before what lies in it.
+    todo.sort_by_key(|(k, _)| k.len());
+    let traces: Vec<Option<Trace>> = crate::diskmap::POOL.install(|| todo.par_iter().map(|(_, dir)| trace(env, dir, all)).collect());
+    let mut go = Vec::new();
+    for ((k, dir), t) in todo.into_iter().zip(traces) {
+        if seen.iter().any(|s| guard::within(&k, s)) { continue }
+        let path = dir.display();
+        let Some(t) = t else { out.notes.push(format!("Left {path} alone because it is gone or can't be read.")); continue };
+        let Some(mut app) = t.app else { out.notes.push(format!("Left {path} alone because {}.", t.blocked.unwrap_or_default())); continue };
+        if app.kind != Kind::Folder {
+            out.notes.push(format!("Left {path} alone because {} is installed there. Uninstall it from the list of programs.", app.name));
+            continue;
+        }
+        if app.has_uninstaller {
+            out.notes.push(format!("Left {path} alone because it has its own uninstaller. Remove it by itself, then CleanSweep can start that."));
+            continue;
+        }
+        // Many installers don't write down where the program is, so its name is all there is to go by.
+        if let Some(l) = t.links.iter().find(|l| l.relation == Relation::Made && l.why.contains(NAMED_AFTER)) {
+            out.notes.push(format!("Left {path} alone because it may belong to {}, which is installed. Remove it by itself to choose.", l.app.name));
+            continue;
+        }
+        seen.push(k);
+        for l in t.links.iter().filter(|l| l.relation != Relation::Opens) { out.notes.push(format!("{} is connected to {}: {}.", app.name, l.app.name, l.why)) }
+        if !t.programs.is_empty() { out.notes.push(format!("{} holds {} programs: {}.", app.name, t.programs.len(), t.programs.join(", "))) }
+        app.facts = apps::read_facts(dir);
+        go.push(app);
+    }
+    let mut found = scan::scan_all(env, &go, all);
+    out.notes.append(&mut found.notes);
+    found.notes = out.notes;
+    found
 }
 
 /// "obs-studio" and "KiCadFiles" are named after OBS Studio and KiCad, "claudes" is not named after Claude.

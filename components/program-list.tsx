@@ -11,6 +11,7 @@ import {
   DownloadIcon,
   HistoryIcon,
   RefreshCwIcon,
+  CopyIcon,
   SearchIcon,
 } from "lucide-react"
 
@@ -39,6 +40,11 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Toggle } from "@/components/ui/toggle"
 import { usePref } from "@/lib/prefs"
+import { RowMenu } from "@/components/row-menu"
+import {
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/components/ui/context-menu"
 import { cn } from "@/lib/utils"
 import { api, formatSize, plural, type App } from "@/lib/api"
 
@@ -76,6 +82,8 @@ export function AppIcon({ id }: { id: string }) {
 }
 
 function details(app: App) {
+  if (app.place === "gone") return `Its folder is gone: ${app.dir}`
+  if (app.place === "away") return `On a drive that isn't connected: ${app.dir}`
   const source = app.publisher || (app.kind === "steam" ? "Steam" : "")
   const store = app.kind === "store" && "Microsoft Store app"
   return (
@@ -92,6 +100,8 @@ export function ProgramList({
   onPick,
   onFolder,
   onOld,
+  onShow,
+  onLocate,
   onMap,
   onUpdate,
   update,
@@ -103,12 +113,18 @@ export function ProgramList({
   onPick: (app: App) => void
   onFolder: () => void
   onOld: () => void
+  /** Opens the folder of a program. */
+  onShow: (app: App) => void
+  /** Shows that folder on the disk map. */
+  onLocate: (dir: string) => void
   onMap: () => void
   onUpdate: () => void
   /** Version that can be installed, if there is one. */
   update: string | null
   onRefresh: () => void
 }) {
+  /** The row of the right-click menu. */
+  const [target, setTarget] = React.useState<App | null>(null)
   const [sort, onSort] = usePref<Sort>("sort", "name", [
     "name",
     "size",
@@ -257,78 +273,149 @@ export function ProgramList({
             </EmptyHeader>
           </Empty>
         )}
-        <ItemGroup
-          className="grid gap-1.5!"
-          // As many columns as chosen, but fewer when the window is too narrow for them.
-          style={{
-            gridTemplateColumns: `repeat(auto-fill, minmax(max(13.5rem, calc((100% - ${Number(columns) - 1} * 0.375rem) / ${columns})), 1fr))`,
+        <RowMenu
+          onTarget={(row) => {
+            const app = shown.find((a) => a.id === row)
+            if (app) setTarget(app)
+            return !!app
           }}
+          menu={
+            target && (
+              <>
+                <ContextMenuItem
+                  disabled={!target.dir && target.kind !== "store"}
+                  onClick={() => onShow(target)}
+                >
+                  <FolderOpenIcon />
+                  {target.place === "gone"
+                    ? "Open where it was"
+                    : "Open in File Explorer"}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  disabled={target.place !== "here"}
+                  onClick={() => onLocate(target.dir!)}
+                >
+                  <ChartPieIcon />
+                  Show in disk map
+                </ContextMenuItem>
+                <ContextMenuItem
+                  disabled={!target.dir}
+                  onClick={() =>
+                    void navigator.clipboard.writeText(target.dir!)
+                  }
+                >
+                  <CopyIcon />
+                  Copy path
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+                <ContextMenuItem
+                  variant="destructive"
+                  onClick={() => onPick(target)}
+                >
+                  <Trash2Icon />
+                  Uninstall
+                </ContextMenuItem>
+              </>
+            )
+          }
         >
-          {shown.map((app) => (
-            <Item
-              key={app.id}
-              role="listitem"
-              variant="outline"
-              size={compact ? "xs" : "sm"}
-              className={cn(
-                "flex-nowrap",
-                compact && "py-1.5",
-                tight && "gap-2.5"
-              )}
-            >
-              <ItemMedia
+          <ItemGroup
+            className="grid gap-1.5!"
+            // As many columns as chosen, but fewer when the window is too narrow for them.
+            style={{
+              gridTemplateColumns: `repeat(auto-fill, minmax(max(13.5rem, calc((100% - ${Number(columns) - 1} * 0.375rem) / ${columns})), 1fr))`,
+            }}
+          >
+            {shown.map((app) => (
+              <Item
+                key={app.id}
+                data-row={app.id}
+                role="listitem"
+                variant="outline"
+                size={compact ? "xs" : "sm"}
                 className={cn(
-                  "translate-y-0! self-center!",
-                  compact ? "size-6 [&_img]:size-6" : "size-8"
+                  "flex-nowrap",
+                  compact && "py-1.5",
+                  tight && "gap-2.5"
                 )}
               >
-                <AppIcon id={app.id} />
-              </ItemMedia>
-              <ItemContent className="min-w-0">
-                <ItemTitle
-                  className="block max-w-full truncate"
-                  title={`${app.name}\n${details(app)}`}
+                <ItemMedia
+                  className={cn(
+                    "translate-y-0! self-center!",
+                    compact ? "size-6 [&_img]:size-6" : "size-8"
+                  )}
                 >
-                  {app.name}
-                </ItemTitle>
-                {!compact && (
-                  <ItemDescription className="line-clamp-1">
-                    {[tight && formatSize(app.size), details(app)]
+                  <AppIcon id={app.id} />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle
+                    className="block max-w-full truncate"
+                    title={[
+                      app.name,
+                      details(app),
+                      app.place === "here" && app.dir,
+                    ]
                       .filter(Boolean)
-                      .join(", ")}
-                  </ItemDescription>
-                )}
-              </ItemContent>
-              <ItemActions className={tight ? "gap-2" : "gap-4"}>
-                {(!tight || compact) && (
-                  <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
-                    {formatSize(app.size)}
-                  </span>
-                )}
-                {tight ? (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={`Uninstall ${app.name}`}
-                    title="Uninstall"
-                    onClick={() => onPick(app)}
+                      .join("\n")}
                   >
-                    <Trash2Icon />
-                  </Button>
-                ) : (
-                  <Button
-                    variant="secondary"
-                    size={compact ? "xs" : "sm"}
-                    aria-label={`Uninstall ${app.name}`}
-                    onClick={() => onPick(app)}
-                  >
-                    Uninstall
-                  </Button>
-                )}
-              </ItemActions>
-            </Item>
-          ))}
-        </ItemGroup>
+                    {app.name}
+                  </ItemTitle>
+                  {!compact && (
+                    <ItemDescription className="line-clamp-1">
+                      {[tight && formatSize(app.size), details(app)]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </ItemDescription>
+                  )}
+                </ItemContent>
+                <ItemActions className={tight ? "gap-0.5" : "gap-2"}>
+                  {(!tight || compact) && (
+                    <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
+                      {formatSize(app.size)}
+                    </span>
+                  )}
+                  {(app.dir || app.kind === "store") && (
+                    <Button
+                      variant="ghost"
+                      size={compact ? "icon-xs" : "icon-sm"}
+                      aria-label={`Open the folder of ${app.name}`}
+                      title={
+                        app.place === "gone"
+                          ? `Open where it was: ${app.dir}`
+                          : app.kind === "store"
+                            ? "Open its data folder"
+                            : `Open ${app.dir}`
+                      }
+                      onClick={() => onShow(app)}
+                    >
+                      <FolderOpenIcon />
+                    </Button>
+                  )}
+                  {tight ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Uninstall ${app.name}`}
+                      title="Uninstall"
+                      onClick={() => onPick(app)}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size={compact ? "xs" : "sm"}
+                      aria-label={`Uninstall ${app.name}`}
+                      onClick={() => onPick(app)}
+                    >
+                      Uninstall
+                    </Button>
+                  )}
+                </ItemActions>
+              </Item>
+            ))}
+          </ItemGroup>
+        </RowMenu>
       </main>
     </>
   )

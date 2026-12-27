@@ -100,6 +100,9 @@ pub struct Record {
     pub names: Vec<Name>,
     /// The size of the unnamed data stream (0 for a folder).
     pub size: u64,
+    /// Room taken on the disk by everything the record keeps outside of itself, all streams and folder indexes included
+    /// (added for CleanSweep).
+    pub alloc: u64,
     /// Last written, as a FILETIME (100 ns since 1601), from the standard information.
     pub modified: u64,
     pub created: u64,
@@ -164,6 +167,11 @@ pub fn parse_record(rec: &[u8], number: u64) -> Option<Record> {
         let a = &rec[at..at + len];
         let non_resident = a[8] != 0;
         let name_len = a[9];
+        // only the first piece of an attribute says how much it takes, compressed and sparse ones in a field of their own
+        if non_resident && u64_at(a, 0x10) == Some(0) {
+            let packed = u16_at(a, 0x0C).unwrap_or(0) & 0x8001 != 0 && len >= 0x48;
+            r.alloc += u64_at(a, if packed { 0x40 } else { 0x28 }).unwrap_or(0);
+        }
         match kind {
             ATTR_STANDARD_INFORMATION if !non_resident => {
                 if let Some(v) = resident_value(a) {
@@ -307,6 +315,8 @@ pub struct Entry {
     /// FILE_ATTRIBUTE_* bits.
     pub attrs: u32,
     pub size: u64,
+    /// Room taken on the disk.
+    pub alloc: u64,
     /// Last written, as a FILETIME.
     pub modified: u64,
 }
@@ -358,6 +368,7 @@ impl Table {
             self.entries.resize(n + 1, Entry::default());
         }
         let e = &mut self.entries[n];
+        e.alloc += r.alloc;
         if r.base.is_none() {
             e.seq = r.seq;
             e.flags |= Entry::USED | if r.dir { Entry::DIR } else { 0 };
@@ -785,6 +796,7 @@ pub(crate) mod tests {
         assert_eq!(
             t.entries[50],
             Entry {
+                alloc: 0,
                 seq: 0,
                 flags: Entry::USED,
                 attrs: 0x20,

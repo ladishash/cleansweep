@@ -329,13 +329,14 @@ fn a_folder_of_files_leads_to_its_program() {
     let zorbex = &t.links[0].app;
     let s = scan::scan_both(&pc.env, zorbex, &app, &all);
     let picked = find(&s, "MyStuff").unwrap();
-    assert!(picked.sure && picked.reason == "The folder you picked", "{picked:#?}");
+    assert!(picked.sure && picked.reason.starts_with("The folder you picked"), "{picked:#?}");
+    assert!(s.items.iter().any(|i| i.path.ends_with("MyStuff\\projects") && i.saves && !i.sure), "own projects start unticked");
     assert!(find(&s, "Roaming\\MyStuff").is_none_or(|i| !i.sure), "an equal name proves nothing for a folder of files");
     assert!(find(&s, "Program Files\\Zorbex").is_some_and(|i| i.sure));
     assert!(s.items.iter().enumerate().all(|(n, i)| n == i.id));
     let ids: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
     let r = remove::remove(&pc.env, zorbex, &all, &remove::find(&s.items, &ids), 0);
-    assert!(r.failed.is_empty() && !dir.exists() && pc.env.roaming.join("MyStuff").exists() && pc.root.join("Program Files\\Viewer\\viewer.exe").exists(), "{r:#?}");
+    assert!(r.failed.is_empty() && !dir.join("thing").exists() && dir.join("projects\\notes.txt").exists() && pc.env.roaming.join("MyStuff").exists() && pc.root.join("Program Files\\Viewer\\viewer.exe").exists(), "{r:#?}");
 }
 
 #[test]
@@ -508,13 +509,14 @@ fn a_picked_folder_never_takes_what_is_listed_unticked() {
     pc.file("Documents\\Quux Labs\\saves\\1.dat");
     pc.file("Documents\\Quux Labs\\other.txt");
     let all = apps::load(&pc.env);
-    for with_exe in [true, false] {
+    // The first round only looks, the second one also removes.
+    for with_exe in [false, true] {
         let mut folder = apps::from_folder(&pc.root.join("Documents\\Quux Labs")).unwrap();
         if with_exe { folder.facts = apps::read_facts(folder.dir.as_ref().unwrap()) }
         let s = scan::scan_both(&pc.env, &all[0], &folder, &all);
         assert!(find(&s, "Quux Labs\\Zorbex").is_some_and(|i| !i.sure && i.saves), "{:#?}", s.items);
         assert!(s.items.iter().any(|i| i.path.ends_with("Documents\\Quux Labs") && i.sure));
-        assert!(!with_exe || find(&s, "Quux Labs\\saves").is_some_and(|i| !i.sure), "saves in a folder with programs stay apart");
+        assert!(find(&s, "Quux Labs\\saves").is_some_and(|i| !i.sure), "saves stay apart, with or without a program next to them");
         if !with_exe { continue }
         let ids: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
         remove::remove(&pc.env, &all[0], &all, &remove::find(&s.items, &ids), 0);
@@ -558,4 +560,110 @@ fn folders_that_something_points_to_are_not_old_leftovers() {
     assert_eq!(orphans::still_there(&pc.env, &all, &items).len(), items.len());
     pc.install("Vanished", "Vanished", "Q", &pc.root.join("Program Files\\Vanished"));
     assert!(!orphans::still_there(&pc.env, &apps::load(&pc.env), &items).contains(&find(&s, "Local\\Vanished").unwrap().id), "it was installed again meanwhile");
+}
+
+#[test]
+fn a_program_deleted_by_hand_is_recognised_and_its_entry_can_go() {
+    let pc = FakePc::new("byhand");
+    let was = pc.root.join("Games\\Vanished Souls");
+    pc.install("Vanished", "Vanished Souls", "", &was);
+    reg::create(&pc.sw(&format!("{UNINSTALL}\\Vanished"))).set_value("UninstallString", &format!("\"{}\\unins000.exe\"", was.display())).unwrap();
+    reg::create(&pc.sw(&format!("{UNINSTALL}\\Vanished"))).set_value("EstimatedSize", &5000u32).unwrap();
+    pc.file("Program Files\\Zorbex\\zorbex.exe");
+    pc.install("Zorbex", "Zorbex", "Q", &pc.root.join("Program Files\\Zorbex"));
+    pc.install("Stick", "On A Stick", "Q", Path::new("Q:\\Tools\\Stick"));
+    let all = apps::load(&pc.env);
+    let get = |n: &str| all.iter().find(|a| a.name == n).unwrap();
+    assert!(get("Zorbex").place == apps::Place::Here && get("On A Stick").place == apps::Place::Away);
+    let app = get("Vanished Souls");
+    assert!(app.place == apps::Place::Gone && app.size == 0 && !app.has_uninstaller && app.dir.as_deref() == Some(&*was));
+    let s = scan::scan(&pc.env, app, &all);
+    let ids: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
+    assert!(!ids.is_empty(), "{:#?}", s.items);
+    remove::remove(&pc.env, app, &all, &remove::find(&s.items, &ids), 0);
+    assert!(!apps::load(&pc.env).iter().any(|a| a.name == "Vanished Souls") && apps::load(&pc.env).len() == 2);
+}
+
+#[test]
+fn several_picked_at_once_are_each_checked() {
+    let pc = FakePc::new("several");
+    let keep = pc.file("Program Files\\Zorbex\\zorbex.exe");
+    pc.install("Zorbex", "Zorbex", "Q", &pc.root.join("Program Files\\Zorbex"));
+    let textures = pc.file("Stuff\\Textures\\wall.png");
+    let deep = pc.file("Stuff\\Textures\\more\\floor.png");
+    let single = pc.file("Stuff\\PS3UPDAT.PUP");
+    let other = pc.file("Stuff\\Not picked\\note.txt");
+    let game = pc.file("Stuff\\Vanished Souls\\Vanished.exe");
+    let save = pc.file("Stuff\\Vanished Souls\\Saves\\slot1.sav");
+    let own = pc.file("Stuff\\Has One\\unins000.exe");
+    let dir = |p: &Path| p.parent().unwrap().to_path_buf();
+    let all = apps::load(&pc.env);
+    let s = trace::several(&pc.env, &[dir(&deep), dir(&textures), single.clone(), dir(&game), dir(&keep), dir(&own), pc.root.join("Stuff\\Missing")], &all);
+    let ticked: Vec<&str> = s.items.iter().filter(|i| i.sure).map(|i| i.path.as_str()).collect();
+    for p in [&dir(&textures), &single, &dir(&game)] { assert!(ticked.iter().any(|t| Path::new(t) == p.as_path()), "{p:?} missing in {ticked:?}") }
+    assert!(!s.items.iter().any(|i| Path::new(&i.path) == dir(&deep)), "a folder inside a picked one is not listed twice");
+    assert!(!s.items.iter().any(|i| i.path.contains("Program Files") || i.path.contains("Has One")), "{:#?}", s.items);
+    assert_eq!(s.notes.iter().filter(|n| n.starts_with("Left ")).count(), 3, "{:#?}", s.notes);
+    assert!(s.items.iter().any(|i| i.saves && !i.sure), "saves are listed and stay unticked");
+    let mut ids: Vec<usize> = s.items.iter().map(|i| i.id).collect();
+    ids.dedup();
+    assert_eq!(ids, (0..s.items.len()).collect::<Vec<_>>(), "every item has its own number");
+    let app = apps::App { id: "several".into(), name: "6 items".into(), kind: apps::Kind::Folder, ..Default::default() };
+    let sure: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
+    let r = remove::remove(&pc.env, &app, &all, &remove::find(&s.items, &sure), 0);
+    assert!(r.failed.is_empty(), "{:?}", r.failed.iter().map(|f| &f.error).collect::<Vec<_>>());
+    assert!(!textures.exists() && !single.exists() && !game.exists());
+    assert!(keep.exists() && other.exists() && save.exists() && own.exists());
+}
+
+/// Look-only: how long several picked folders take. The folders are in CLEANSWEEP_FOLDERS, separated by ;
+#[test]
+#[ignore]
+fn real_several_dry_run() {
+    let env = Env::real();
+    let all = apps::load(&env);
+    let picked: Vec<_> = std::env::var("CLEANSWEEP_FOLDERS").unwrap_or_default().split(';').filter(|f| !f.is_empty()).map(Into::into).collect();
+    for n in [1, picked.len()] {
+        let t = std::time::Instant::now();
+        let s = trace::several(&env, &picked[..n], &all);
+        println!("{n} picked: {} ms, {} items ({} ticked), {} notes", t.elapsed().as_millis(), s.items.len(), s.items.iter().filter(|i| i.sure).count(), s.notes.len());
+    }
+}
+
+#[test]
+fn several_never_ticks_saves_or_installed_programs() {
+    let pc = FakePc::new("severalsafe");
+    let dir = |p: &Path| p.parent().unwrap().to_path_buf();
+    // What is left of an old game: no program in it any more, only its saves and settings.
+    let old_save = pc.file("Stuff\\Old Game\\Saves\\slot1.sav");
+    let ini = pc.file("Stuff\\Old Game\\config.ini");
+    let lone = pc.file("Stuff\\slot9.sav");
+    // Installed, but its installer never wrote down where.
+    let msi = pc.file("Tools\\Zorbex\\zorbex.exe");
+    reg::create(&pc.sw(&format!("{UNINSTALL}\\{{6D809377-6AF0-444B-8957-A3773F022009}}"))).set_value("DisplayName", &"Zorbex").unwrap();
+    reg::create(&pc.sw(&format!("{UNINSTALL}\\{{6D809377-6AF0-444B-8957-A3773F022009}}"))).set_value("UninstallString", &"MsiExec.exe /X{6D809377-6AF0-444B-8957-A3773F022009}").unwrap();
+    let steam = pc.file("Lib2\\steamapps\\appmanifest_10.acf");
+    // Both picks lead to the same cache folder.
+    pc.file("G\\Vanished Souls\\Vanished.exe");
+    let cache = pc.file("Roaming\\Vanished Souls\\cache\\big.bin");
+    pc.file("Roaming\\Vanished Souls\\saves\\1.dat");
+    let all = apps::load(&pc.env);
+    assert!(all.iter().any(|a| a.name == "Zorbex"), "the installed program is listed");
+    let picked = [dir(&ini), lone.clone(), dir(&msi), steam, pc.root.join("G\\Vanished Souls"), pc.env.roaming.join("Vanished Souls\\cache"), pc.root.join("odd.")];
+    let s = trace::several(&pc.env, &picked, &all);
+    let on = |p: &Path| s.items.iter().any(|i| i.sure && Path::new(&i.path) == p);
+    assert!(on(&dir(&ini)) && !on(&dir(&old_save)) && !on(&lone), "{:#?}", s.items);
+    assert!(s.items.iter().filter(|i| i.saves).all(|i| !i.sure) && s.items.iter().any(|i| i.saves && Path::new(&i.path) == lone));
+    assert!(!s.items.iter().any(|i| i.path.contains("Tools") || i.path.contains("steamapps")), "{:#?}", s.items);
+    for n in ["Zorbex", "Steam", "normal path"] { assert!(s.notes.iter().any(|x| x.starts_with("Left ") && x.contains(n)), "{n}: {:#?}", s.notes) }
+    let holds = s.items.iter().filter(|i| i.sure && (guard_key(&i.path) == guard_key(&dir(&cache).to_string_lossy()) || i.parts.iter().flatten().any(|p| *p == dir(&cache)))).count();
+    assert_eq!(holds, 1, "the shared folder counts once: {:#?}", s.items);
+    let ids: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
+    let r = remove::remove(&pc.env, &apps::App { id: "several".into(), kind: apps::Kind::Folder, ..Default::default() }, &all, &remove::find(&s.items, &ids), 0);
+    assert!(r.failed.is_empty() && r.deleted_bytes == 0, "deleted for good: {}", r.deleted_bytes);
+    assert!(!ini.exists() && !cache.exists() && old_save.exists() && lone.exists() && msi.exists());
+}
+
+fn guard_key(p: &str) -> Option<String> {
+    crate::guard::key(Path::new(p))
 }

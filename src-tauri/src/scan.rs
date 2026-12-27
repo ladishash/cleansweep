@@ -87,7 +87,7 @@ fn sort_out(dir: &Path, depth: usize, apart: &[String], personal: bool) -> Tree 
     let name = dir.file_name().map(|n| names::norm(&n.to_string_lossy())).unwrap_or_default();
     if personal && SAVE_DIRS.contains(&name.as_str()) { return Tree::Keep(SAVES, folder_size(dir)) }
     if personal && PERSONAL_DIRS.contains(&name.as_str()) { return Tree::Keep(PERSONAL, folder_size(dir)) }
-    if depth > 12 && apart.is_empty() { return Tree::Plain(folder_size(dir)) }
+    if depth > 64 && apart.is_empty() { return Tree::Plain(folder_size(dir)) }
     let mut subdirs = Vec::new();
     let (mut parts, mut size) = (Vec::new(), 0);
     let mut listed = false;
@@ -140,7 +140,7 @@ pub fn mentions(text: &str, dir: &str) -> bool {
     low.match_indices(dir).any(|(i, m)| {
         let end = low[i + m.len()..].chars().next();
         let start = low[..i].chars().next_back();
-        end.is_none_or(|c| matches!(c, '\\' | '"' | '\'' | ',' | '|' | '<')) && start.is_none_or(|c| !c.is_alphanumeric())
+        end.is_none_or(|c| matches!(c, '\\' | '"' | '\'' | ',' | '|' | '<') || (c == ' ' && dir.ends_with(".exe"))) && start.is_none_or(|c| !c.is_alphanumeric())
     })
 }
 
@@ -190,9 +190,7 @@ pub fn scan(env: &Env, app: &App, all: &[App]) -> Scan {
     scan_beside(env, app, all, &[])
 }
 
-/// `listed`: items another scan already shows. They stay on their own there, so this scan leaves them out of its folders.
-fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
-    let apart: Vec<String> = listed.iter().filter(|i| matches!(i.kind, Kind::Folder | Kind::File)).filter_map(|i| guard::key(Path::new(&i.path))).collect();
+fn scanner<'a>(env: &'a Env, app: &'a App, all: &[App], apart: Vec<String>) -> Scanner<'a> {
     let leaf = app.dir.as_deref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
     let key_name = app.reg_key.as_deref().and_then(|k| k.rsplit('\\').next()).filter(|k| !k.contains('{') && !k.starts_with("Steam App "));
     let other_makers: Vec<String> = all.iter().filter(|a| !same(a, app)).map(|a| a.publisher.clone()).collect();
@@ -210,7 +208,13 @@ fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
     let guard = guard_for(env, app, all);
     let dir_ok = app.dir.as_deref().filter(|d| guard.check(d).is_ok() && owns(app, d));
     let trust_names = match app.kind { AppKind::Desktop | AppKind::Steam => true, AppKind::Folder => !app.facts.exes.is_empty() && !related(app, all), AppKind::Store => false };
-    let mut s = Scanner { env, app, trust_names, apart, dir: dir_ok.and_then(guard::key), terms, guard, out: Scan { still_installed: apps::is_installed(app), ..Default::default() } };
+    Scanner { env, app, trust_names, apart, dir: dir_ok.and_then(guard::key), terms, guard, out: Scan { still_installed: apps::is_installed(app), ..Default::default() } }
+}
+
+/// `listed`: items another scan already shows. They stay on their own there, so this scan leaves them out of its folders.
+fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
+    let apart = listed.iter().filter(|i| matches!(i.kind, Kind::Folder | Kind::File)).filter_map(|i| guard::key(Path::new(&i.path))).collect();
+    let mut s = scanner(env, app, all, apart);
     s.install_dir();
     s.steam();
     s.package();
@@ -291,14 +295,9 @@ impl Scanner<'_> {
     fn install_dir(&mut self) {
         let Some(d) = self.app.dir.clone().filter(|d| d.exists()) else { return };
         if self.app.kind == AppKind::Folder && self.app.facts.exes.is_empty() && self.guard.check(&d).is_ok() {
-            // A folder of files that the user picked by hand: all of it goes, there is no program to keep apart from.
-            let path = d.to_string_lossy().into_owned();
-            let (parts, size) = match sort_out(&d, 0, &self.apart, false) { Tree::Mixed { parts, size, .. } => (Some(parts), size), Tree::Plain(n) | Tree::Keep(_, n) => (None, n) };
-            self.out.items.push(Item {
-                id: 0, kind: if d.is_dir() { Kind::Folder } else { Kind::File }, value: None, label: None,
-                reason: if d.is_dir() { "The folder you picked" } else { "The file you picked" }.into(), size: if d.is_dir() { size } else { d.metadata().map_or(0, |m| m.len()) }, sure: true, saves: false,
-                tidy_to: parts.is_some().then(|| path.clone()), path, parts,
-            });
+            // No program in it that anyone can see, but it can still hold saves, such as what is left of an old game.
+            let save = !d.is_dir() && d.extension().is_some_and(|x| SAVE_EXTS.contains(&x.to_string_lossy().to_lowercase().as_str()));
+            self.path(&d, true, save, if d.is_dir() { "The folder you picked" } else { "The file you picked" }, None);
             return;
         }
         match self.guard.check(&d) {
@@ -556,18 +555,56 @@ fn decode(b: &[u8]) -> String {
 pub fn scan_both(env: &Env, app: &App, folder: &App, all: &[App]) -> Scan {
     let mut a = scan(env, app, all);
     let b = scan_beside(env, folder, all, &a.items);
+    merge(&mut a, b, folder);
+    a
+}
+
+/// What goes together with several picked files and folders. They are looked at side by side, which saves most of the time.
+pub fn scan_all(env: &Env, folders: &[App], all: &[App]) -> Scan {
+    let found: Vec<Scan> = crate::diskmap::POOL.install(|| folders.par_iter().map(|f| if plain_file(f) { scan_file(env, f, all) } else { scan(env, f, all) }).collect());
+    let place = |i: &Item| matches!(i.kind, Kind::Folder | Kind::File).then(|| guard::key(Path::new(&i.path))).flatten();
+    let mut out = Scan::default();
+    for (folder, mut b) in folders.iter().zip(found) {
+        // Something listed before lies in one of these folders, so that folder has to leave it out.
+        let mine: Vec<String> = b.items.iter().filter_map(place).collect();
+        if out.items.iter().filter_map(place).any(|k| mine.iter().any(|m| *m != k && guard::within(&k, m))) { b = scan_beside(env, folder, all, &out.items) }
+        merge(&mut out, b, folder);
+    }
+    out
+}
+
+/// A picture, a video, a disk image: nothing in Windows is set up around such a file.
+fn plain_file(app: &App) -> bool {
+    const RUNS: &[&str] = &["exe", "dll", "sys", "com", "scr", "bat", "cmd", "ps1", "vbs", "js", "msi", "ocx", "cpl"];
+    app.dir.as_deref().is_some_and(|d| d.is_file() && !d.extension().is_some_and(|x| RUNS.contains(&x.to_string_lossy().to_lowercase().as_str())))
+}
+
+/// Only the file and its shortcuts, so that a long selection doesn't take minutes.
+fn scan_file(env: &Env, app: &App, all: &[App]) -> Scan {
+    let mut s = scanner(env, app, all, vec![]);
+    s.install_dir();
+    s.shortcuts();
+    settle(&mut s.out);
+    s.out
+}
+
+/// Adds the scan of a picked folder to another scan.
+fn merge(a: &mut Scan, b: Scan, folder: &App) {
+    let own = folder.dir.as_deref().and_then(guard::key);
     let place = |i: &Item| matches!(i.kind, Kind::Folder | Kind::File).then(|| guard::key(Path::new(&i.path))).flatten();
     for i in b.items {
         let listed = match place(&i) {
             // Inside something that goes anyway. Inside something unticked it stays on the list: the user picked it.
-            Some(k) => a.items.iter().any(|o| place(o).is_some_and(|h| h == k || (o.sure && o.parts.is_none() && guard::within(&k, &h)))),
+            Some(k) => a.items.iter().any(|o| place(o).is_some_and(|h| h == k || (o.sure && match &o.parts {
+                None => guard::within(&k, &h),
+                Some(p) => guard::within(&k, &h) && p.iter().filter_map(|p| guard::key(p)).any(|p| guard::within(&k, &p)),
+            }))),
             None => a.items.iter().any(|o| o.kind == i.kind && o.path.eq_ignore_ascii_case(&i.path) && o.value == i.value),
         };
-        if !listed { a.items.push(i) } else if let Some(o) = a.items.iter_mut().find(|o| i.reason.contains(" you picked") && o.path.eq_ignore_ascii_case(&i.path)) { o.sure = true }
+        if !listed { a.items.push(i) } else if i.sure && place(&i).is_some_and(|k| Some(k) == own) && let Some(o) = a.items.iter_mut().find(|o| !o.saves && o.path.eq_ignore_ascii_case(&i.path)) { o.sure = true }
     }
     a.notes.extend(b.notes);
-    settle(&mut a);
-    a
+    settle(a);
 }
 
 /// Numbers the items, and unticks a key when one of the keys inside it is only a maybe.

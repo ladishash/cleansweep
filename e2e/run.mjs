@@ -64,25 +64,42 @@ const letter = await js(`[...document.querySelectorAll("main button")].at(-1).in
 const test = letter + "\\Zorbex Map Test"
 fs.mkdirSync(test + "\\deep\\er", { recursive: true })
 fs.writeFileSync(test + "\\deep\\er\\big.zorbexmap", Buffer.alloc(3_000_000, 1))
-const openDrive = async (what) => {
+const two = letter + "\\Zorbex Map Test 2"
+fs.mkdirSync(two + "\\inner", { recursive: true })
+for (const f of ["one.txt", "keep.txt", "inner\\deep.txt"]) fs.writeFileSync(two + "\\" + f, "made up")
+const pickDrive = async (name) => {
   const t = Date.now()
-  await js(`[...document.querySelectorAll("main button")].at(-1).click()`)
-  await until("map", `!!document.querySelector("[role=treeitem]")`, 120000)
-  const ms = Date.now() - t
-  console.log(`     ${letter} ${what} in ${(ms / 1000).toFixed(1)} s: ${await js(`document.querySelector("header p").innerText`)}`)
-  return ms
+  await click("Drive " + name)
+  await until("map of " + name, `document.querySelector("h1")?.innerText.startsWith("${name}") && !!document.querySelector("[role=treeitem]")`, 120000)
+  return Date.now() - t
 }
-await openDrive("opened")
+await js(`[...document.querySelectorAll("main button")].at(-1).click()`)
+await until("map", `!!document.querySelector("[role=treeitem]")`, 120000)
 // A map from an earlier run opens at once, so read it again to see the new folder.
 const t1 = Date.now()
 await click("Read again"); await sleep(150)
 await until("fresh map", `!!document.querySelector("[role=treeitem]")`, 120000)
-console.log(`     ${letter} read in ${((Date.now() - t1) / 1000).toFixed(1)} s`)
+console.log(`     ${letter} read in ${((Date.now() - t1) / 1000).toFixed(1)} s: ${await js(`document.querySelector("header p").innerText`)}`)
 await sleep(1200)
 await shot("6-map")
-await click("Back to drives"); await until("drives again", `document.querySelector("main").innerText.includes("Opens instantly")`); await sleep(400)
-check(await openDrive("opened again") < 1500, "a drive that was read opens right away")
-await sleep(400)
+const others = await js(`[...document.querySelectorAll("nav button")].map(b => b.getAttribute("aria-label").slice(6)).filter(n => n !== "${letter}" && n !== "C:")`)
+if (others.length) {
+  console.log(`     ${others[0]} after ${((await pickDrive(others[0])) / 1000).toFixed(1)} s: ${await js(`document.querySelector("header p").innerText`)}`)
+  const back = await pickDrive(letter)
+  check(back < 1000, `one click on the drive bar goes back to ${letter} (${back} ms)`)
+}
+await click("Files"); await sleep(600)
+check((await js(`document.querySelectorAll("[aria-label=Files] li").length`)) === 300, "Files starts with the 300 biggest")
+await js(`(() => { const i = document.querySelector("[aria-label='Find files']"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "*.zorbexmap"); i.dispatchEvent(new Event("input", { bubbles: true })) })()`)
+// Earlier runs left the same name in the Recycle Bin.
+const hit = `[...document.querySelectorAll("[aria-label=Files] li")].find(l => l.innerText.includes(${JSON.stringify(test + "\\deep\\er")}))`
+await until("search result", `!!${hit}`)
+await js(`${hit}.querySelector("button:not([role=checkbox])").click()`); await sleep(600)
+check((await js(`document.querySelector("footer p").textContent`)) === test + "\\deep\\er\\big.zorbexmap", "a file found by its name gets selected")
+await shot("7-files")
+await click("Folders"); await sleep(300)
+check((await js(`!!document.querySelector('[role=treeitem][aria-label="big.zorbexmap"]')`)), "and the folders are unfolded down to it")
+await click("Fold Zorbex Map Test"); await sleep(300)
 await click("Unfold Zorbex Map Test"); await until("inner folder", `!!document.querySelector("[role=treeitem][aria-label=deep]")`)
 check((await js(`document.querySelector('[role=treeitem][aria-label="Zorbex Map Test"]').innerText`)).replace(/\s+/g, " ").includes("2.9 MB 1 2"), "the row shows size, files and folders")
 await js(`document.querySelector('[role=treeitem][aria-label="Zorbex Map Test"]').click()`); await sleep(200)
@@ -97,6 +114,39 @@ await until("done", `document.body.innerText.includes("is cleaned up")`, 60000);
 await click("Back to the map"); await until("map again", `!!document.querySelector("[role=treeitem]")`); await sleep(600)
 check(!fs.existsSync(test) && !(await js(`!!document.querySelector('[role=treeitem][aria-label="Zorbex Map Test"]')`)), "it is gone from the drive and from the map")
 fs.rmSync(test, { recursive: true, force: true })
+
+// Two at once: the third file next to them has to stay.
+const treeRow = (n) => `document.querySelector('[role=treeitem][aria-label="${n}"]')`
+// The main window can ask for a folder, and its window opens the list down to it.
+await use("")
+await js(`window.__TAURI_INTERNALS__.invoke("show_in_map", { path: ${JSON.stringify(two + "\\inner")} })`)
+await use("disk")
+await until("asked folder", `document.querySelector("footer p").textContent === ${JSON.stringify(two + "\\inner")}`)
+check(true, "the main window can show a folder on the map")
+await js(`${treeRow("inner")}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 300, clientY: 300 }))`)
+await until("menu", `!!document.querySelector("[role=menu]")`)
+check((await js(`document.querySelector("[role=menu]").innerText`)).includes("Show in File Explorer"), "right-click opens the menu")
+await sleep(300); await shot("9-menu")
+await js(`document.querySelector("[role=menu]").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`); await sleep(400)
+await click("Fold Zorbex Map Test 2"); await sleep(200)
+await click("Unfold Zorbex Map Test 2"); await until("inner files", `!!${treeRow("one.txt")}`)
+await js(`${treeRow("one.txt")}.click()`)
+await js(`${treeRow("inner")}.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }))`); await sleep(300)
+check((await js(`document.querySelector("footer p").innerText`)).startsWith("2 selected"), "Ctrl+click selects a second one")
+await shot("8-several")
+const t2 = Date.now()
+await click("Remove"); await until("both listed", `document.body.innerText.includes("Remove 2 selected items")`, 60000)
+console.log(`     looked at 2 items in ${((Date.now() - t2) / 1000).toFixed(1)} s`)
+const both = await js(rows)
+check(row(both, "one.txt")?.on && row(both, "inner")?.on, "both are listed and ticked")
+await sleep(400)
+await click("Remove selected"); await until("confirm", `!!document.querySelector("[data-slot=alert-dialog-content]")`); await sleep(400)
+await click("Remove", `document.querySelector("[data-slot=alert-dialog-content]")`)
+await until("done", `document.body.innerText.includes("Removed 2 items")`, 60000); await sleep(400)
+await click("Back to the map"); await until("map again", `!!document.querySelector("[role=treeitem]")`); await sleep(600)
+check(!fs.existsSync(two + "\\one.txt") && !fs.existsSync(two + "\\inner") && fs.existsSync(two + "\\keep.txt"), "both are gone and the file next to them stayed")
+check(!(await js(`!!${treeRow("one.txt")} || !!${treeRow("inner")}`)) && (await js(`!!${treeRow("keep.txt")}`)), "the map shows the same")
+fs.rmSync(two, { recursive: true, force: true })
 await use("")
 check((await js(rows)).length === found.length, "the main window kept its own list")
 await click("Remove selected"); await until("confirm", `!!document.querySelector("[data-slot=alert-dialog-content]")`)

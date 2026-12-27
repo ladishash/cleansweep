@@ -26,7 +26,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 /// The window only sends back ids and the number of the scan they came from, never paths.
@@ -42,6 +42,8 @@ struct Shared {
     scans: AtomicU64,
     /// Drives that were read stay here, so opening them again is instant.
     maps: Mutex<Vec<Loaded>>,
+    /// A folder the main window wants to see on the disk map.
+    goto: Mutex<Option<String>>,
     mapping: Mutex<Arc<diskmap::Progress>>,
     /// One lock per drive, so a click on a drive that is being read waits for it instead of reading it twice.
     reading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -115,6 +117,15 @@ fn list_apps(state: State<Shared>) -> Vec<App> {
     list
 }
 
+/// Opens the program's folder. When that is gone: the closest folder around it that still exists.
+#[tauri::command(async)]
+fn show_app(state: State<Shared>, id: String) -> Res<()> {
+    let dir = find(&state, &id)?.dir.ok_or("This program doesn't say where it was installed.")?;
+    let open = dir.ancestors().find(|d| d.is_dir()).ok_or("The drive it was on isn't connected.")?;
+    // In quotes, because Explorer splits at commas.
+    std::process::Command::new(win::explorer()).raw_arg(format!("\"{}\"", open.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 fn app_icon(state: State<Shared>, id: String) -> Option<String> {
     let app = find(&state, &id).ok()?;
@@ -163,7 +174,14 @@ fn look_at(state: &Shared, dir: &Path) -> Res<trace::Trace> {
     let found = trace::trace(&env, dir, &all).ok_or("That folder can't be read, or it is not on a drive of this PC.")?;
     let mut list = lock(&state.apps);
     for a in found.app.iter().chain(found.links.iter().map(|l| &l.app)) {
-        match list.iter_mut().find(|x| x.id == a.id) { Some(x) => *x = a.clone(), None => list.push(a.clone()) }
+        match list.iter_mut().find(|x| x.id == a.id) { Some(x) => {
+                // Read before uninstalling, and by now the files that told are gone.
+                let facts = std::mem::take(&mut x.facts);
+                *x = a.clone();
+                if x.facts.exes.is_empty() { x.facts = facts }
+            }
+            None => list.push(a.clone()),
+        }
     }
     Ok(found)
 }
@@ -299,10 +317,9 @@ fn remove_items(window: WebviewWindow, state: State<Shared>, scan: u64, ids: Vec
     close_first(remove::running(&items))?;
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
     let mut report = remove::remove(&env, &cur.app, &apps::load(&env), &items, owner);
-    for Loaded { map, .. } in lock(&state.maps).iter_mut() {
-        for i in items.iter().filter(|i| matches!(i.kind, scan::Kind::Folder | scan::Kind::File) && i.parts.is_none() && report.removed.contains(&i.id)) { map.forget(Path::new(&i.path)) }
-        for p in items.iter().filter(|i| report.removed.contains(&i.id)).flat_map(|i| i.parts.iter().flatten()) { map.forget(p) }
-    }
+    let gone: Vec<&Path> = items.iter().filter(|i| matches!(i.kind, scan::Kind::Folder | scan::Kind::File) && report.removed.contains(&i.id))
+        .flat_map(|i| match &i.parts { Some(p) => p.iter().map(PathBuf::as_path).collect(), None => vec![Path::new(&i.path)] }).collect();
+    for Loaded { map, .. } in lock(&state.maps).iter_mut() { map.forget(&gone) }
     report.failed.extend(changed);
     match &report.backup { Some(b) => { lock(&state.backup).insert(window.label().into(), b.into()); } None => { lock(&state.backup).remove(window.label()); } }
     Ok(report)
@@ -325,6 +342,27 @@ async fn open_disk(app: tauri::AppHandle) -> Res<()> {
         (conf.x, conf.y) = (Some(at.x + 48.0), Some(at.y + 48.0));
     }
     tauri::WebviewWindowBuilder::from_config(&app, &conf).and_then(|b| b.build()).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Opens the disk map at this folder.
+#[tauri::command]
+async fn show_in_map(app: tauri::AppHandle, state: State<'_, Shared>, path: String) -> Res<()> {
+    *lock(&state.goto) = Some(path);
+    // A new window asks for the folder by itself.
+    let open = app.get_webview_window("disk").is_some();
+    open_disk(app.clone()).await?;
+    if open { app.emit_to("disk", "goto", ()).map_err(|e| e.to_string())? }
+    Ok(())
+}
+
+#[tauri::command]
+fn take_goto(state: State<Shared>) -> Option<String> {
+    lock(&state.goto).take()
+}
+
+#[tauri::command(async)]
+fn map_locate(state: State<Shared>, token: u64, path: String) -> Option<u32> {
+    lock(&state.maps).iter().find(|m| m.token == token).and_then(|m| m.map.locate(Path::new(&path)))
 }
 
 #[tauri::command(async)]
@@ -406,22 +444,41 @@ fn map_cancel(state: State<Shared>) {
 }
 
 #[tauri::command(async)]
-fn map_view(state: State<Shared>, token: u64, id: u32) -> Res<diskmap::View> {
-    lock(&state.maps).iter().find(|m| m.token == token).and_then(|m| m.map.view(id)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
+/// `disk`: by the room it takes on the disk instead of the size of the files.
+fn map_view(state: State<Shared>, token: u64, id: u32, disk: bool) -> Res<diskmap::View> {
+    lock(&state.maps).iter().find(|m| m.token == token).and_then(|m| m.map.view(id, disk)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
 }
 
 #[tauri::command(async)]
-fn map_chart(state: State<Shared>, token: u64, id: u32, width: f64, height: f64) -> Res<diskmap::Chart> {
-    lock(&state.maps).iter().find(|m| m.token == token).map(|m| m.map.chart(id, width.min(8000.0), height.min(8000.0))).ok_or_else(|| "This map is out of date. Read the drive again.".into())
+fn map_find(state: State<Shared>, token: u64, text: String, kind: Option<u8>, disk: bool) -> Res<diskmap::Found> {
+    lock(&state.maps).iter().find(|m| m.token == token).map(|m| m.map.find(&text, kind, disk)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
+}
+
+#[tauri::command(async)]
+fn map_chart(state: State<Shared>, token: u64, id: u32, width: f64, height: f64, disk: bool) -> Res<diskmap::Chart> {
+    lock(&state.maps).iter().find(|m| m.token == token).map(|m| m.map.chart(id, width.min(8000.0), height.min(8000.0), disk)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
 }
 
 fn map_path(state: &Shared, token: u64, id: u32) -> Res<PathBuf> {
-    lock(&state.maps).iter().find(|m| m.token == token).and_then(|m| m.map.path(id)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
+    lock(&state.maps).iter().find(|m| m.token == token).filter(|m| !m.map.is_fixed(id)).and_then(|m| m.map.path(id)).ok_or_else(|| "This map is out of date. Read the drive again.".into())
 }
 
 #[tauri::command(async)]
 fn map_trace(state: State<Shared>, token: u64, id: u32) -> Res<trace::Trace> {
     look_at(&state, &map_path(&state, token, id)?)
+}
+
+/// Several files and folders of the map at once.
+#[tauri::command(async)]
+fn scan_picked(window: WebviewWindow, state: State<Shared>, token: u64, ids: Vec<u32>) -> Res<scan::Scan> {
+    let paths = ids.iter().map(|id| map_path(&state, token, *id)).collect::<Res<Vec<_>>>()?;
+    let token = state.scans.fetch_add(1, Ordering::SeqCst) + 1;
+    let env = Env::real();
+    let mut result = trace::several(&env, &paths, &apps::load(&env));
+    result.token = token;
+    let app = App { id: "several".into(), name: format!("{} items", paths.len()), kind: Kind::Folder, ..Default::default() };
+    keep(&state, &window, Current { token, app, items: result.items.clone() });
+    Ok(result)
 }
 
 #[tauri::command(async)]
@@ -466,8 +523,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![
-            list_apps, app_icon, pick_folder, trace_folder, store_data, show_store_data, start_uninstall, uninstall_status, scan_leftovers, scan_orphans, remove_items, show_item, open_backup,
-            open_disk, drives, map_ahead, map_scan, map_progress, map_cancel, map_view, map_chart, map_trace, map_show, check_update, install_update
+            list_apps, show_app, app_icon, pick_folder, trace_folder, store_data, show_store_data, start_uninstall, uninstall_status, scan_leftovers, scan_orphans, remove_items, show_item, open_backup,
+            open_disk, show_in_map, take_goto, map_locate, drives, map_ahead, map_scan, map_progress, map_cancel, map_view, map_find, map_chart, map_trace, scan_picked, map_show, check_update, install_update
         ])
         .setup(|app| {
             update::clean_up();

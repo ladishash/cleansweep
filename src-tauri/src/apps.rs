@@ -13,6 +13,26 @@ use std::sync::LazyLock;
 #[serde(rename_all = "lowercase")]
 pub enum Kind { #[default] Desktop, Steam, Store, Folder }
 
+/// Whether the program's folder is still where it should be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// It never said where it is.
+    #[default] Unknown,
+    Here,
+    /// Deleted by hand, most likely.
+    Gone,
+    /// On a drive that isn't connected, so nobody can tell.
+    Away,
+}
+
+impl Place {
+    fn of(dir: Option<&Path>) -> Place {
+        let Some(k) = dir.and_then(guard::key) else { return Place::Unknown };
+        if Path::new(&k).is_dir() { Place::Here } else if Path::new(&format!("{}\\", &k[..2])).exists() { Place::Gone } else { Place::Away }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct App {
@@ -21,6 +41,7 @@ pub struct App {
     pub publisher: String,
     pub version: String,
     pub dir: Option<PathBuf>,
+    pub place: Place,
     pub size: u64,
     /// YYYYMMDD
     pub installed: String,
@@ -236,6 +257,11 @@ pub fn load(env: &Env) -> Vec<App> {
         });
     }
     find_folders(env, &mut list);
+    for a in &mut list {
+        a.place = Place::of(a.dir.as_deref());
+        // What it said when it was installed is of no use any more.
+        if a.place == Place::Gone { a.size = 0 }
+    }
     if env.system { list.extend(crate::store::load()) }
     list.sort_by_cached_key(|a| a.name.to_lowercase());
     list
