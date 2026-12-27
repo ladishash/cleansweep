@@ -46,3 +46,4 @@ next-env.d.ts
 /AGENTS.md
 /CLAUDE.md
 /e2e/run.log
+/e2e/update-test/

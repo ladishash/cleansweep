@@ -99,6 +99,7 @@ npm install
 | `cargo test --lib` in `src-tauri`, with `CLEANSWEEP_NO_ADMIN=1` set | Runs the tests against a fake PC in a temp folder |
 | `e2e\build.ps1`, then `e2e\run.ps1` | Clicks through the real app with a made-up program |
 | `e2e\admin.ps1` | Does the same with admin rights, a service, a scheduled task and firewall rules |
+| `e2e\update.ps1`, with an older release in `e2e\update-test` | Presses Update and checks that the new version starts |
 
 The Rust code is in `src-tauri\src`. The window is Next.js with shadcn/ui, in `app` and `components`.
 
