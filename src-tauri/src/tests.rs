@@ -667,3 +667,16 @@ fn several_never_ticks_saves_or_installed_programs() {
 fn guard_key(p: &str) -> Option<String> {
     crate::guard::key(Path::new(p))
 }
+
+#[test]
+fn a_picture_gets_its_thumbnail() {
+    let pc = FakePc::new("thumb");
+    let f = pc.file("Pictures\\red.png");
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, 64, 32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.write_header().unwrap().write_image_data(&[200, 30, 30].repeat(64 * 32)).unwrap();
+    fs::write(&f, bytes).unwrap();
+    assert!(crate::win::thumbnail(&f).is_some_and(|t| t.starts_with("data:image/png;base64,")));
+    assert!(crate::win::thumbnail(&pc.file("Pictures\\broken.mp4")).is_none());
+}

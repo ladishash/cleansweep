@@ -8,6 +8,7 @@ import {
   FolderSearchIcon,
   HardDriveIcon,
   CopyIcon,
+  ExternalLinkIcon,
   FolderTreeIcon,
   SearchIcon,
   XIcon,
@@ -33,6 +34,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group"
+import { Media, canOpen } from "@/components/media"
 import { RowMenu } from "@/components/row-menu"
 import {
   ContextMenuItem,
@@ -133,7 +135,7 @@ export function DriveBar({
   return (
     <nav
       aria-label="Drives"
-      className="flex w-20 shrink-0 flex-col gap-2 overflow-y-auto border-r px-2 py-4"
+      className="flex w-24 shrink-0 flex-col gap-2 overflow-y-auto border-r px-2 py-4"
     >
       {drives.map((d) => {
         const used = ((d.total - d.free) / d.total) * 100
@@ -160,6 +162,9 @@ export function DriveBar({
                 className="block h-full rounded-full bg-foreground/70"
                 style={{ width: `${used}%` }}
               />
+            </span>
+            <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+              {size(d.free)} free
             </span>
           </button>
         )
@@ -819,6 +824,7 @@ export function DiskMap({
       .writeText(tops.map((m) => m.path).join("\r\n"))
       .catch(onError)
   const single = tops.length === 1 && !tops[0].fixed ? tops[0] : null
+  const openFile = (id: number) => void api.mapOpen(token, id).catch(onError)
   const explorer = () =>
     single && void api.mapShow(token, single.id).catch(onError)
 
@@ -860,8 +866,10 @@ export function DiskMap({
     else if (e.key === "ArrowLeft" && row) {
       if (open.has(row.part.id)) void toggle(row.part, false)
       else if (row.parent) go(rows.findIndex((r) => r.part.id === row.parent))
-    } else if (e.key === "Enter" && chosen) void toggle(chosen)
-    else if (e.key === " " && i >= 0) choose({ ctrlKey: true }, i, entries)
+    } else if (e.key === "Enter" && chosen) {
+      if (chosen.dir) void toggle(chosen)
+      else if (canOpen(chosen.name)) openFile(chosen.id)
+    } else if (e.key === " " && i >= 0) choose({ ctrlKey: true }, i, entries)
     else return onFilesKey(e)
     e.preventDefault()
   }
@@ -881,6 +889,7 @@ export function DiskMap({
             {top
               ? `${size(heft(top))} in ${plural(top.files, "file")} and ${plural(top.folders, "folder")}`
               : "Opening"}
+            {here && `. ${size(here.free)} free of ${size(here.total)}`}
             {disk &&
               here &&
               unseen !== null &&
@@ -918,6 +927,12 @@ export function DiskMap({
         onTarget={onTarget}
         menu={
           <>
+            {single && canOpen(single.path) && (
+              <ContextMenuItem onClick={() => openFile(single.id)}>
+                <ExternalLinkIcon />
+                Open
+              </ContextMenuItem>
+            )}
             <ContextMenuItem disabled={!single} onClick={explorer}>
               <FolderSearchIcon />
               Show in File Explorer
@@ -1034,22 +1049,31 @@ export function DiskMap({
                         type="button"
                         aria-pressed={marks.has(f.id)}
                         onClick={(e) => choose(e, i, hits)}
+                        onDoubleClick={() =>
+                          !f.dir && canOpen(f.name) && openFile(f.id)
+                        }
                         className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-3 text-left text-sm outline-none focus-visible:underline"
                       >
-                        {f.dir ? (
-                          <FolderIcon className="size-4 shrink-0" />
-                        ) : (
-                          <span
-                            className="size-3 shrink-0 rounded-sm"
-                            style={{ background: COLOURS[f.kind] ?? PLAIN }}
-                          />
-                        )}
-                        <span
-                          className="max-w-[45%] shrink-0 truncate"
-                          title={f.name}
+                        <Media
+                          token={token}
+                          id={f.id}
+                          name={f.dir ? "" : f.name}
+                          className="max-w-[45%] shrink-0 gap-2"
+                          icon={
+                            f.dir ? (
+                              <FolderIcon className="size-4 shrink-0" />
+                            ) : (
+                              <span
+                                className="size-3 shrink-0 rounded-sm"
+                                style={{ background: COLOURS[f.kind] ?? PLAIN }}
+                              />
+                            )
+                          }
                         >
-                          {f.name}
-                        </span>
+                          <span className="truncate" title={f.name}>
+                            {f.name}
+                          </span>
+                        </Media>
                         <span
                           className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
                           title={f.folder}
@@ -1102,7 +1126,11 @@ export function DiskMap({
                         aria-selected={held || marks.has(p.id)}
                         aria-expanded={p.dir ? open.has(p.id) : undefined}
                         onClick={(e) => choose(e, i, entries)}
-                        onDoubleClick={() => void toggle(p)}
+                        onDoubleClick={() =>
+                          p.dir
+                            ? void toggle(p)
+                            : canOpen(p.name) && openFile(p.id)
+                        }
                         className={cn(
                           COLUMNS,
                           "group cursor-default px-3 py-1 text-sm hover:bg-muted/50",
@@ -1147,14 +1175,23 @@ export function DiskMap({
                           ) : (
                             <span className="w-[18px] shrink-0" />
                           )}
-                          {p.dir ? (
-                            <FolderIcon className="size-4 shrink-0" />
-                          ) : (
-                            <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="truncate" title={p.name}>
-                            {p.name}
-                          </span>
+                          <Media
+                            token={token}
+                            id={p.id}
+                            name={p.dir ? "" : p.name}
+                            className="gap-1.5"
+                            icon={
+                              p.dir ? (
+                                <FolderIcon className="size-4 shrink-0" />
+                              ) : (
+                                <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                              )
+                            }
+                          >
+                            <span className="truncate" title={p.name}>
+                              {p.name}
+                            </span>
+                          </Media>
                         </span>
                         <span className="flex items-center gap-2">
                           <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted-foreground/20">

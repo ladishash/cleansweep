@@ -488,6 +488,27 @@ fn map_show(state: State<Shared>, token: u64, id: u32) -> Res<()> {
 }
 
 #[tauri::command(async)]
+fn map_thumb(state: State<Shared>, token: u64, id: u32) -> Option<String> {
+    win::thumbnail(&map_path(&state, token, id).ok()?)
+}
+
+/// Pictures, videos, sound and plain documents. Nothing that runs: CleanSweep has admin rights.
+const SHOWS: &[&str] = &[
+    "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif", "avif", "ico", "mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "mpg", "mpeg", "3gp",
+    "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "pdf", "txt", "md", "log", "csv", "srt",
+];
+
+/// Opens a file with the program Windows uses for it.
+#[tauri::command(async)]
+fn map_open(state: State<Shared>, token: u64, id: u32) -> Res<()> {
+    let p = map_path(&state, token, id)?;
+    if !p.is_file() { return Err(format!("{} is gone.", p.display())) }
+    if !p.extension().is_some_and(|x| SHOWS.contains(&x.to_string_lossy().to_lowercase().as_str())) { return Err("CleanSweep only opens pictures, videos, sound and documents.".into()) }
+    // By way of Explorer, so the player or viewer doesn't get admin rights too.
+    std::process::Command::new(win::explorer()).raw_arg(format!("\"{}\"", p.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 fn check_update(state: State<Shared>) -> Res<Option<update::Update>> {
     let found = update::check()?;
     *lock(&state.update) = found.clone();
@@ -524,7 +545,7 @@ pub fn run() {
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![
             list_apps, show_app, app_icon, pick_folder, trace_folder, store_data, show_store_data, start_uninstall, uninstall_status, scan_leftovers, scan_orphans, remove_items, show_item, open_backup,
-            open_disk, show_in_map, take_goto, map_locate, drives, map_ahead, map_scan, map_progress, map_cancel, map_view, map_find, map_chart, map_trace, scan_picked, map_show, check_update, install_update
+            open_disk, show_in_map, take_goto, map_locate, drives, map_ahead, map_scan, map_progress, map_cancel, map_view, map_find, map_chart, map_trace, scan_picked, map_show, map_thumb, map_open, check_update, install_update
         ])
         .setup(|app| {
             update::clean_up();

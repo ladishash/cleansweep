@@ -200,12 +200,63 @@ pub fn icon(path: &str, index: i32) -> Option<String> {
         let pixels = icon_pixels(icons[0]);
         let _ = DestroyIcon(icons[0]);
         let (w, h, rgba) = pixels?;
-        let mut bytes = Vec::new();
-        let mut enc = png::Encoder::new(&mut bytes, w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().ok()?.write_image_data(&rgba).ok()?;
-        Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+        picture(w, h, &rgba)
+    }
+}
+
+fn picture(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().ok()?.write_image_data(rgba).ok()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// The thumbnail Explorer shows for a picture or video, up to 256 pixels wide or high.
+pub fn thumbnail(path: &Path) -> Option<String> {
+    use std::os::windows::fs::MetadataExt;
+    // Only online, such as in OneDrive: looking at it could download it.
+    if std::fs::metadata(path).ok()?.file_attributes() & (0x1000 | 0x40_0000) != 0 { return None }
+    let name = HSTRING::from(path.as_os_str());
+    let (tell, hear) = std::sync::mpsc::channel();
+    // On a thread of its own, because a broken video can keep Windows busy for long.
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let made = (|| {
+            let item: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None).ok()?;
+            let bmp = item.GetImage(windows::Win32::Foundation::SIZE { cx: 256, cy: 256 }, SIIGBF_THUMBNAILONLY).ok()?;
+            let pixels = bitmap_pixels(bmp);
+            let _ = DeleteObject(bmp.into());
+            let (w, h, rgba) = pixels?;
+            picture(w, h, &rgba)
+        })();
+        CoUninitialize();
+        let _ = tell.send(made);
+    });
+    hear.recv_timeout(std::time::Duration::from_secs(8)).ok().flatten()
+}
+
+unsafe fn bitmap_pixels(b: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let mut bmp = BITMAP::default();
+        GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut bmp as *mut _ as _));
+        let (w, h) = (bmp.bmWidth, bmp.bmHeight.abs());
+        if w <= 0 || h <= 0 || w > 1024 || h > 1024 { return None }
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, b, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        if lines != h { return None }
+        // Most thumbnails have no transparency and leave that part empty.
+        let solid = px.chunks_exact(4).all(|p| p[3] == 0);
+        for p in px.chunks_exact_mut(4) {
+            p.swap(0, 2);
+            if solid { p[3] = 255 }
+        }
+        Some((w as u32, h as u32, px))
     }
 }
 

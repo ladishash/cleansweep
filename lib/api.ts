@@ -202,6 +202,10 @@ export const api = {
   /** Several files and folders of the map at once. */
   scanPicked: (token: number, ids: number[]) =>
     call<Scan>("scan_picked", { token, ids }),
+  mapThumb: (token: number, id: number) =>
+    call<string | null>("map_thumb", { token, id }),
+  /** Opens a picture, video or document in its own program. */
+  mapOpen: (token: number, id: number) => call<void>("map_open", { token, id }),
   mapTrace: (token: number, id: number) =>
     call<Trace>("map_trace", { token, id }),
   mapShow: (token: number, id: number) => call<void>("map_show", { token, id }),

@@ -218,6 +218,8 @@ export async function mock(
       } satisfies Trace
     case "take_goto":
       return location.hash === "#goto" ? "f:\\Games\\Dune Racer 2" : null
+    case "map_thumb":
+      return `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="144"><linearGradient id="g" x2="0" y2="1"><stop stop-color="#f4a259"/><stop offset="1" stop-color="#5b8e7d"/></linearGradient><rect width="256" height="144" fill="url(#g)"/><circle cx="190" cy="48" r="20" fill="#fff3c4"/><path d="M0 144 70 70l50 50 40-30 96 54z" fill="#2d4a43"/></svg>')}`
     case "map_locate":
       return 11
     case "open_disk":

@@ -43,7 +43,7 @@ types in it and tells you which program it came from. You can remove only the fo
 
 Disk map opens in its own window, so you can keep working in the program list. Unfold folders to see the size and the
 number of files and folders in each one. Every coloured block below the list is a file. Click one to find it in the
-list, and click a drive on the left to switch to it.
+list, and click a drive on the left to switch to it. The free space is shown under each drive.
 
 ![The disk map of a drive](docs/disk-map.png)
 
@@ -53,6 +53,9 @@ Clicking a file type on the right shows only its blocks and files.
 To remove several things at once, tick their boxes, or use Ctrl+click and Shift+click. CleanSweep checks each one the
 same way as a single folder. It leaves out folders of installed programs and tells you why. Right-click anything to show
 it in File Explorer, copy its path or remove it.
+
+Pictures and videos have a small thumbnail, and a bigger one when you point at them. Double-click a picture, video,
+sound file or document to open it.
 
 Sizes show the room a file takes on the disk, as Windows counts it. A file with several names counts once, and a
 OneDrive file that's only online takes no space. File size shows the other number.
