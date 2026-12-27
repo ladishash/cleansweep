@@ -1,0 +1,371 @@
+"use client"
+
+import * as React from "react"
+import {
+  ArrowLeftIcon,
+  FolderSearchIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+} from "lucide-react"
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import { Spinner } from "@/components/ui/spinner"
+import { formatSize, plural, type App, type Item, type Scan } from "@/lib/api"
+
+const GROUPS: { title: string; hint?: string; has: (i: Item) => boolean }[] = [
+  { title: "Files and folders", has: (i) => isFile(i) && !i.saves },
+  {
+    title: "Saves and personal files",
+    hint: "Not ticked, so you don't lose progress by accident.",
+    has: (i) => isFile(i) && i.saves,
+  },
+  {
+    title: "Registry",
+    has: (i) => i.kind === "regKey" || i.kind === "regValue",
+  },
+  {
+    title: "Firewall, services and tasks",
+    has: (i) => ["firewall", "service", "task"].includes(i.kind),
+  },
+]
+
+/** Recognises an item in a new scan of the same program. */
+function itemKey(i: Item) {
+  return [i.kind, i.path, i.value].join("|").toLowerCase()
+}
+
+/** Stands in for a program on the screen with leftovers of programs that are already gone. */
+export const OLD_LEFTOVERS: App = {
+  id: "orphans",
+  name: "Old leftovers",
+  publisher: "",
+  version: "",
+  dir: null,
+  size: 0,
+  installed: "",
+  kind: "folder",
+  hasUninstaller: false,
+  programsInside: 0,
+}
+
+/** Longer groups start folded, so a long registry list doesn't bury the rest. */
+const FOLD_AT = 12
+
+export type Choices = Map<string, boolean>
+
+export function isFile(i: Item) {
+  return i.kind === "folder" || i.kind === "file"
+}
+
+function label(i: Item) {
+  if (i.label) return i.label
+  if (i.kind === "regValue") return `${i.path}\\${i.value || "(Default)"}`
+  if (i.kind === "firewall" || i.kind === "service" || i.kind === "task")
+    return i.value ?? i.path
+  return i.path
+}
+
+export function Leftovers({
+  app,
+  folder,
+  scan,
+  removing,
+  choices,
+  onRemove,
+  onRescan,
+  onShow,
+  onBack,
+  back,
+}: {
+  app: App
+  /** A picked folder that goes together with the program. */
+  folder: App | null
+  scan: Scan
+  removing: boolean
+  /** What the user ticked or unticked by hand. Survives "Scan again". */
+  choices: Choices
+  onRemove: (ids: number[]) => void
+  onRescan: () => void
+  onShow: (id: number) => void
+  onBack: () => void
+  /** Where "back" leads. */
+  back: string
+}) {
+  // While the program is still installed nothing is ticked, because deleting its files then would break it.
+  // Without an uninstaller there is no other way to remove it, so then the usual ticks apply.
+  const careful = scan.stillInstalled && app.hasUninstaller
+  const old = app.id === OLD_LEFTOVERS.id
+  const [picked, setPicked] = React.useState(
+    () =>
+      new Set(
+        scan.items
+          .filter((i) => choices.get(itemKey(i)) ?? (i.sure && !careful))
+          .map((i) => i.id)
+      )
+  )
+  const [asking, setAsking] = React.useState(false)
+  const [unfolded, setUnfolded] = React.useState<string[]>([])
+
+  const set = (ids: number[], on: boolean) => {
+    for (const i of scan.items)
+      if (ids.includes(i.id)) choices.set(itemKey(i), on)
+    setPicked((old) => {
+      const next = new Set(old)
+      for (const id of ids) {
+        if (on) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  const chosen = scan.items.filter((i) => picked.has(i.id))
+  const files = chosen.filter(isFile)
+  const rest = chosen.length - files.length
+  const size = formatSize(files.reduce((n, i) => n + i.size, 0))
+  const saves = files.filter((i) => i.saves).length
+  const collection = [app, folder].find(
+    (a) => a && a.programsInside > 1 && files.some((i) => i.path === a.dir)
+  )
+
+  return (
+    <>
+      <header className="flex items-start gap-3 page-x pt-6 pb-4">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={back}
+          title={back}
+          disabled={removing}
+          onClick={onBack}
+        >
+          <ArrowLeftIcon />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <h1
+            data-screen-title
+            tabIndex={-1}
+            className="truncate font-heading text-xl font-medium outline-none"
+            title={app.name}
+          >
+            {old ? app.name : `Leftovers of ${app.name}`}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {scan.items.length
+              ? `${plural(scan.items.length, "item")} found. Only ticked items are removed.`
+              : "Nothing found."}
+          </p>
+        </div>
+        <Button variant="outline" disabled={removing} onClick={onRescan}>
+          <RefreshCwIcon data-icon="inline-start" />
+          Scan again
+        </Button>
+      </header>
+      <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto page-x pb-6">
+        {scan.stillInstalled && (
+          <Alert>
+            <TriangleAlertIcon />
+            <AlertTitle>{app.name} still looks installed</AlertTitle>
+            <AlertDescription>
+              {careful && app.kind === "store"
+                ? "Windows hasn't removed it. Go back and uninstall it first. Nothing is ticked, because removing its data now would break the app."
+                : careful
+                  ? "If you closed its uninstaller, go back and run it first. Nothing is ticked, because removing these files now would break the program."
+                  : "It has no working uninstaller, so removing the ticked items below is how you get rid of it."}
+            </AlertDescription>
+          </Alert>
+        )}
+        {old && scan.items.length > 0 && (
+          <Alert>
+            <TriangleAlertIcon />
+            <AlertTitle>These are guesses, so nothing is ticked</AlertTitle>
+            <AlertDescription>
+              No installed program matches these names, or their file is gone. A
+              portable program can still use one of these folders. Tick only
+              what you recognise.
+            </AlertDescription>
+          </Alert>
+        )}
+        {scan.notes.map((n) => (
+          <Alert key={n}>
+            <TriangleAlertIcon />
+            <AlertDescription className="break-words">{n}</AlertDescription>
+          </Alert>
+        ))}
+        {scan.items.length === 0 && (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>No leftovers</EmptyTitle>
+              <EmptyDescription>
+                {old
+                  ? "CleanSweep found no folders or registry entries of programs that are gone."
+                  : `CleanSweep found no files or registry entries that belong to ${app.name}.`}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button onClick={onBack}>{back}</Button>
+            </EmptyContent>
+          </Empty>
+        )}
+        {GROUPS.map((g) => {
+          const items = scan.items.filter(g.has)
+          if (!items.length) return null
+          const on = items.filter((i) => picked.has(i.id)).length
+          const folded = items.length > FOLD_AT && !unfolded.includes(g.title)
+          const shown = folded ? items.slice(0, 6) : items
+          return (
+            <section key={g.title} className="flex flex-col gap-2">
+              <label className="flex items-center gap-3 px-3.5">
+                <Checkbox
+                  aria-label={`Select all: ${g.title}`}
+                  disabled={removing}
+                  checked={on === items.length}
+                  indeterminate={on > 0 && on < items.length}
+                  onCheckedChange={() =>
+                    set(
+                      items.map((i) => i.id),
+                      on !== items.length
+                    )
+                  }
+                />
+                <h2 className="text-sm font-medium">{g.title}</h2>
+                <span className="text-sm text-muted-foreground">{g.hint}</span>
+              </label>
+              <ul className="divide-y rounded-2xl border">
+                {shown.map((i) => (
+                  <li
+                    key={i.id}
+                    className="flex items-center gap-3 px-3.5 py-2.5"
+                  >
+                    <Checkbox
+                      id={`item-${i.id}`}
+                      disabled={removing}
+                      checked={picked.has(i.id)}
+                      onCheckedChange={(c) => set([i.id], c)}
+                    />
+                    <label htmlFor={`item-${i.id}`} className="min-w-0 flex-1">
+                      <span className="block text-sm break-all select-text">
+                        {label(i)}
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        {i.reason}
+                      </span>
+                    </label>
+                    {!i.sure && !i.saves && !old && (
+                      <Badge variant="outline">Check first</Badge>
+                    )}
+                    <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
+                      {formatSize(i.size)}
+                    </span>
+                    {isFile(i) && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Show ${i.path} in Explorer`}
+                        title="Show in Explorer"
+                        onClick={() => onShow(i.id)}
+                      >
+                        <FolderSearchIcon />
+                      </Button>
+                    )}
+                  </li>
+                ))}
+                {folded && (
+                  <li className="px-3.5 py-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setUnfolded((u) => [...u, g.title])
+                        // The button disappears, so move on to the first row it showed.
+                        const next = `item-${items[6].id}`
+                        setTimeout(() => document.getElementById(next)?.focus())
+                      }}
+                    >
+                      Show all {items.length}
+                      {on > 0 && `, ${on} ticked`}
+                    </Button>
+                  </li>
+                )}
+              </ul>
+            </section>
+          )
+        })}
+      </main>
+      {scan.items.length > 0 && (
+        <footer className="flex items-center justify-between gap-4 border-t page-x py-4">
+          <p className="text-sm text-muted-foreground">
+            {chosen.length
+              ? `${plural(chosen.length, "item")} selected${size && `, ${size}`}`
+              : "Nothing selected"}
+          </p>
+          <Button
+            variant="destructive"
+            size="lg"
+            disabled={!chosen.length || removing}
+            onClick={() => setAsking(true)}
+          >
+            {removing ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <Trash2Icon data-icon="inline-start" />
+            )}
+            {removing ? "Removing" : "Remove selected"}
+          </Button>
+        </footer>
+      )}
+      <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Remove {plural(chosen.length, "item")}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {files.length > 0 &&
+                `${plural(files.length, "file or folder", "files and folders")} will go to the Recycle Bin. If something doesn't fit there, Windows asks first. `}
+              {rest > 0 &&
+                `${plural(rest, "Windows entry", "Windows entries")} will be backed up, then deleted. `}
+              {saves > 0 && "This includes saves or personal files. "}
+              {collection &&
+                `This includes all ${collection.programsInside} programs in ${collection.dir}. `}
+              {careful && `${app.name} will stop working.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setAsking(false)
+                onRemove(chosen.map((i) => i.id))
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}

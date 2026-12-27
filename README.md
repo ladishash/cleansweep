@@ -1,0 +1,100 @@
+# CleanSweep
+
+A Windows uninstaller that also removes what programs leave behind, and shows you what fills up your drives.
+
+![The list of installed programs in three columns](docs/programs.png)
+
+The programs, games and folders in these pictures are made up.
+
+## Install
+
+You need Windows 10 or 11, 64-bit.
+
+1. Download `CleanSweep.exe` from the [latest release](https://github.com/ladishash/cleansweep/releases/latest).
+2. Open it. There's nothing to install.
+
+Windows may show a blue "Windows protected your PC" window, because the file isn't signed. Click More info, then Run
+anyway. CleanSweep asks for admin rights every time, since it can't clean `Program Files` or the machine-wide registry
+without them.
+
+## Uninstall a program
+
+Pick a program and click Uninstall. Its own uninstaller runs first. When that's done, CleanSweep looks for what it left
+behind and shows you the list: folders in AppData and Program Files, registry entries, shortcuts, right-click menu
+entries, firewall rules, services and scheduled tasks. You decide what goes.
+
+![Leftovers of a game, with its saves listed separately](docs/leftovers.png)
+
+Steam games and Microsoft Store apps are in the list too. Windows deletes a Store app's data along with the app, and
+you can't get that data back. CleanSweep warns you before you confirm.
+
+## Start from a folder
+
+If you have a folder and don't know what it belongs to, click Remove a folder. CleanSweep looks at the names and file
+types in it and tells you which program it came from. You can remove only the folder, or uninstall the program with it.
+
+![A folder and the programs it is connected to](docs/folder.png)
+
+## See what takes up space
+
+Disk map opens in its own window, so you can keep working in the program list. Choose a drive and unfold its folders to
+see the size and the number of files and folders in each one. Every coloured block below the list is a file. Click one
+to find it in the list.
+
+![The disk map of a drive](docs/disk-map.png)
+
+The first look at a drive with a million files took 6 to 8 seconds on the PC I built this on. After that, the drive opens
+right away, and CleanSweep reads it again in the background.
+
+## Find old leftovers
+
+Old leftovers searches for folders and registry entries of programs you removed long ago. It guesses from the names, so
+it can be wrong, and nothing is ticked for you.
+
+## Before you delete something
+
+Read the list before you click Remove selected. CleanSweep can't recognise every file that matters to you.
+
+- Files go to the Recycle Bin. If something is too big for it, Windows asks before deleting it for good.
+- Registry entries are saved first, in `%LOCALAPPDATA%\CleanSweep\Backups`. Double-click a `.reg` file there to put
+  its entries back.
+- Saves, projects and browser profiles are listed separately and start unticked. So does anything that only has a
+  similar name.
+- CleanSweep refuses to delete Windows folders and the folders of other installed programs.
+
+I tested it with made-up programs that leave traces in 19 places, next to a second program whose entries had to stay. I
+haven't tried removing a real Store app.
+
+## Updates
+
+CleanSweep asks GitHub for a new version when it starts, and when you click Update. It checks the download against
+GitHub's SHA-256 checksum before it replaces itself. It doesn't use the internet for anything else.
+
+## Build it yourself
+
+You need Node.js, Rust with the MSVC toolchain, and WebView2, which Windows 11 already has.
+
+```powershell
+npm install
+.\release.ps1
+```
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Shows the screens in a browser with made-up data |
+| `cargo test --lib` in `src-tauri`, with `CLEANSWEEP_NO_ADMIN=1` set | Runs the tests against a fake PC in a temp folder |
+| `e2e\build.ps1`, then `e2e\run.ps1` | Clicks through the real app with a made-up program |
+| `e2e\admin.ps1` | Does the same with admin rights, a service, a scheduled task and firewall rules |
+
+The Rust code is in `src-tauri\src`. The window is Next.js with shadcn/ui, in `app` and `components`.
+
+To release an update, raise `version` in `src-tauri\Cargo.toml`, `src-tauri\tauri.conf.json` and `package.json`, run
+`release.ps1`, and create a GitHub release with a tag like `v1.1.0` and the file `CleanSweep.exe`.
+
+## Credits
+
+The disk map uses code from [rustyfiles](https://github.com/gelenmedya/rustyfiles) by Özer Güzel (MIT, see
+[THIRD_PARTY.md](THIRD_PARTY.md)). [Bulk Crap Uninstaller](https://github.com/BCUninstaller/Bulk-Crap-Uninstaller) showed
+me which places in Windows are worth searching. I copied no code from it.
+
+CleanSweep is under the [MIT license](LICENSE).
