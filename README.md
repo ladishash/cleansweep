@@ -41,7 +41,8 @@ types in it and tells you which program it came from. You can remove only the fo
 
 ## See what takes up space
 
-Disk map opens in its own window, so you can keep working in the program list. Unfold folders to see the size and the
+Disk map opens in its own window, so you can keep working in the program list. It starts on the drive you looked at
+last. Unfold folders to see the size and the
 number of files and folders in each one. Every coloured block below the list is a file. Click one to find it in the
 list, and click a drive on the left to switch to it. The free space is shown under each drive.
 
@@ -56,6 +57,9 @@ it in File Explorer, copy its path or remove it.
 
 Pictures and videos have a small thumbnail, and a bigger one when you point at them. Double-click a picture, video,
 sound file or document to open it.
+
+Drag the edges of the panels and columns to make them bigger or smaller. CleanSweep remembers the sizes, and a
+double-click on an edge brings the normal size back.
 
 Sizes show the room a file takes on the disk, as Windows counts it. A file with several names counts once, and a
 OneDrive file that's only online takes no space. File size shows the other number.
@@ -84,7 +88,8 @@ haven't tried removing a real Store app.
 
 ## Updates
 
-CleanSweep asks GitHub for a new version when it starts, and when you click Update. It checks the download against
+CleanSweep asks GitHub for a new version when it starts, every three hours while it's open, and when you click Update.
+A small note shows up when there is one. It checks the download against
 GitHub's SHA-256 checksum before it replaces itself. It doesn't use the internet for anything else.
 
 ## Build it yourself

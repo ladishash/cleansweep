@@ -59,13 +59,16 @@ const fs = await import("node:fs")
 // Its window opens while the main window still shows leftovers, which have to stay usable.
 await js(`window.__TAURI_INTERNALS__.invoke("open_disk")`)
 await use("disk")
-await until("drives", `document.querySelectorAll("main button").length > 0`); await sleep(400)
-const letter = await js(`[...document.querySelectorAll("main button")].at(-1).innerText.slice(0, 2)`)
+// Straight to a drive that is ready, or the list of drives the first time.
+await until("disk window", `!!document.querySelector("[role=treeitem], main button")`, 60000); await sleep(400)
+const letter = await js(`window.__TAURI_INTERNALS__.invoke("drives").then(d => d.at(-1).path.slice(0, 2))`)
 const test = letter + "\\Zorbex Map Test"
 fs.mkdirSync(test + "\\deep\\er", { recursive: true })
 fs.writeFileSync(test + "\\deep\\er\\big.zorbexmap", Buffer.alloc(3_000_000, 1))
 const two = letter + "\\Zorbex Map Test 2"
 fs.mkdirSync(two + "\\inner", { recursive: true })
+// A red picture, for the thumbnail.
+fs.writeFileSync(two + "\\red.bmp", Buffer.concat([Buffer.from("424d36300000000000003600000028000000400000004000000001001800000000000030000000000000000000000000000000000000", "hex"), Buffer.alloc(64 * 64 * 3, Buffer.from([30, 30, 200]))]))
 for (const f of ["one.txt", "keep.txt", "inner\\deep.txt"]) fs.writeFileSync(two + "\\" + f, "made up")
 const pickDrive = async (name) => {
   const t = Date.now()
@@ -73,7 +76,8 @@ const pickDrive = async (name) => {
   await until("map of " + name, `document.querySelector("h1")?.innerText.startsWith("${name}") && !!document.querySelector("[role=treeitem]")`, 120000)
   return Date.now() - t
 }
-await js(`[...document.querySelectorAll("main button")].at(-1).click()`)
+if (!(await js(`!!document.querySelector("nav")`))) await js(`[...document.querySelectorAll("main button")].at(-1).click()`)
+else if (!(await js(`document.querySelector("h1").innerText`)).startsWith(letter)) await pickDrive(letter)
 await until("map", `!!document.querySelector("[role=treeitem]")`, 120000)
 // A map from an earlier run opens at once, so read it again to see the new folder.
 const t1 = Date.now()
@@ -130,6 +134,8 @@ await sleep(300); await shot("9-menu")
 await js(`document.querySelector("[role=menu]").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`); await sleep(400)
 await click("Fold Zorbex Map Test 2"); await sleep(200)
 await click("Unfold Zorbex Map Test 2"); await until("inner files", `!!${treeRow("one.txt")}`)
+await until("thumbnail", `!!${treeRow("red.bmp")}.querySelector("img[src^='data:image/png']")`)
+check(true, "a real picture shows its thumbnail")
 await js(`${treeRow("one.txt")}.click()`)
 await js(`${treeRow("inner")}.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }))`); await sleep(300)
 check((await js(`document.querySelector("footer p").innerText`)).startsWith("2 selected"), "Ctrl+click selects a second one")

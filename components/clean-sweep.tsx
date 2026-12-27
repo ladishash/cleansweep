@@ -1,5 +1,7 @@
 "use client"
 
+import { useSavedSizes } from "@/components/grip"
+
 import * as React from "react"
 import { TriangleAlertIcon, XIcon } from "lucide-react"
 
@@ -146,6 +148,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     }
   }, [])
 
+  useSavedSizes()
+
   // Moves keyboard and screen reader focus along with the screen.
   React.useEffect(() => {
     changedAt.current = Date.now()
@@ -203,15 +207,32 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     return now
   }
 
-  async function chooseDrive() {
+  /** Opens the map on a drive that is ready. `pick`: shows the list of drives instead. */
+  async function chooseDrive(pick = false) {
     fromMap.current = false
+    // The one from last time if it is ready, otherwise the one that was read last.
+    const ready = (all: Drive[]) => {
+      const read = all.filter((d) => d.read !== null)
+      const last = localStorage.getItem("cleansweep.drive")
+      return pick
+        ? undefined
+        : (read.find((d) => d.path === last) ??
+            read.sort((a, b) => a.read! - b.read!)[0])
+    }
     const mine = go({ at: "drives", drives: [] })
     try {
       const drives = await api.drives()
       setDrives(drives)
-      if (mine === turn.current) setScreen({ at: "drives", drives })
+      const first = ready(drives)
+      if (mine === turn.current) {
+        if (first) await openMap(first.path)
+        else setScreen({ at: "drives", drives })
+      }
       const now = await ahead()
-      if (mine === turn.current) setScreen({ at: "drives", drives: now })
+      if (mine !== turn.current) return
+      const next = ready(now)
+      if (next) await openMap(next.path)
+      else setScreen({ at: "drives", drives: now })
     } catch (e) {
       setError(errorText(e))
     }
@@ -270,6 +291,7 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
         zoom: 0,
       }
       memories.current.set(info.token, memory)
+      localStorage.setItem("cleansweep.drive", drive)
       setMap({ token: info.token, drive, memory })
       // Deleting and reading change how much is free.
       api
@@ -281,19 +303,23 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
       return info.token
     } catch (e) {
       if (mine !== turn.current) return
-      void chooseDrive()
+      // Not straight to a drive again, it could be the one that just failed.
+      void chooseDrive(true)
       setError(errorText(e))
     }
   }
 
-  // One quiet look at start. The button does the same and also reports when there is nothing new.
+  // A quiet look at start and every few hours. The button does the same and also reports when there is nothing new.
   React.useEffect(() => {
-    if (disk) return
-    api
-      .checkUpdate()
-      .then(setUpdate)
-      .catch(() => {})
-  }, [disk])
+    const look = () =>
+      void api
+        .checkUpdate()
+        .then(setUpdate)
+        .catch(() => {})
+    look()
+    const timer = setInterval(look, 3 * 60 * 60 * 1000)
+    return () => clearInterval(timer)
+  }, [])
 
   async function checkUpdate() {
     setError(null)
@@ -509,6 +535,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
             drives={drives}
             drive={screen.at === "mapping" ? screen.drive : map!.drive}
             onPick={(d) => void openMap(d)}
+            update={update?.version ?? null}
+            onUpdate={() => void checkUpdate()}
           />
           <div className="flex min-w-0 flex-1 flex-col">
             {screen.at === "mapping" ? (

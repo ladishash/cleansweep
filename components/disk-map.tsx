@@ -34,6 +34,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group"
+import { Grip, sized } from "@/components/grip"
 import { Media, canOpen } from "@/components/media"
 import { RowMenu } from "@/components/row-menu"
 import {
@@ -127,49 +128,75 @@ export function DriveBar({
   drives,
   drive,
   onPick,
+  update,
+  onUpdate,
 }: {
   drives: Drive[]
   drive: string
   onPick: (path: string) => void
+  /** The new version, when there is one. */
+  update: string | null
+  onUpdate: () => void
 }) {
   return (
-    <nav
-      aria-label="Drives"
-      className="flex w-24 shrink-0 flex-col gap-2 overflow-y-auto border-r px-2 py-4"
-    >
-      {drives.map((d) => {
-        const used = ((d.total - d.free) / d.total) * 100
-        const here = d.path === drive
-        return (
+    <div className="relative shrink-0" style={{ width: sized("drives") }}>
+      <nav
+        aria-label="Drives"
+        className="flex h-full flex-col gap-2 overflow-y-auto border-r px-2 py-4"
+      >
+        {drives.map((d) => {
+          const used = ((d.total - d.free) / d.total) * 100
+          const here = d.path === drive
+          return (
+            <button
+              key={d.path}
+              type="button"
+              aria-current={here ? "page" : undefined}
+              aria-label={`Drive ${d.path.slice(0, 2)}`}
+              title={`${d.label || "Drive"} (${d.path.slice(0, 2)})\n${size(d.free)} free of ${size(d.total)}`}
+              onClick={() => !here && onPick(d.path)}
+              className={cn(
+                "flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/30",
+                here
+                  ? "bg-muted font-medium hover:bg-muted"
+                  : "text-muted-foreground"
+              )}
+            >
+              <HardDriveIcon className="size-5" />
+              {d.path.slice(0, 2)}
+              <span className="block h-1 w-10 overflow-hidden rounded-full bg-muted-foreground/25">
+                <span
+                  className="block h-full rounded-full bg-foreground/70"
+                  style={{ width: `${used}%` }}
+                />
+              </span>
+              <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
+                {size(d.free)} free
+              </span>
+            </button>
+          )
+        })}
+        {update && (
           <button
-            key={d.path}
             type="button"
-            aria-current={here ? "page" : undefined}
-            aria-label={`Drive ${d.path.slice(0, 2)}`}
-            title={`${d.label || "Drive"} (${d.path.slice(0, 2)})\n${size(d.free)} free of ${size(d.total)}`}
-            onClick={() => !here && onPick(d.path)}
-            className={cn(
-              "flex flex-col items-center gap-1.5 rounded-xl px-1 py-2.5 text-sm outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/30",
-              here
-                ? "bg-muted font-medium hover:bg-muted"
-                : "text-muted-foreground"
-            )}
+            title={`CleanSweep ${update} is out. Click to update.`}
+            onClick={onUpdate}
+            className="mt-auto flex flex-col items-center gap-0.5 rounded-xl px-1 py-2 text-[11px] outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/30"
           >
-            <HardDriveIcon className="size-5" />
-            {d.path.slice(0, 2)}
-            <span className="block h-1 w-10 overflow-hidden rounded-full bg-muted-foreground/25">
-              <span
-                className="block h-full rounded-full bg-foreground/70"
-                style={{ width: `${used}%` }}
-              />
+            <span className="flex items-center gap-1.5 font-medium whitespace-nowrap">
+              <span className="size-1.5 rounded-full bg-emerald-500" />
+              New update
             </span>
-            <span className="text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums">
-              {size(d.free)} free
-            </span>
+            <span className="text-muted-foreground">{update}</span>
           </button>
-        )
-      })}
-    </nav>
+        )}
+      </nav>
+      <Grip
+        name="drives"
+        label="Width of the drive bar"
+        className="inset-y-0 -right-1 w-2"
+      />
+    </div>
   )
 }
 
@@ -448,8 +475,22 @@ type Row = {
   held: boolean
 }
 
+// Wide columns give way when the window is small, so the name always has room.
 const COLUMNS =
-  "grid grid-cols-[minmax(0,1fr)_8.5rem_5rem_4.5rem_4.5rem] items-center gap-3 max-[900px]:grid-cols-[minmax(0,1fr)_7rem_4.5rem] max-[900px]:[&>*:nth-child(n+4)]:hidden"
+  "grid items-center gap-3 [grid-template-columns:var(--cols)] max-[900px]:[grid-template-columns:var(--cols-small)] max-[900px]:[&>*:nth-child(n+4)]:hidden"
+const NAME = "minmax(8rem,1fr)"
+const col = (name: "share" | "size" | "files" | "folders" | "weight") =>
+  `minmax(3rem,${sized(name)})`
+const TREE_COLUMNS = {
+  "--cols": [
+    NAME,
+    ...(["share", "size", "files", "folders"] as const).map(col),
+  ].join(" "),
+  "--cols-small": [NAME, col("share"), col("size")].join(" "),
+} as React.CSSProperties
+const FILE_COLUMNS = {
+  gridTemplateColumns: `minmax(6rem,${sized("name")}) minmax(4rem,1fr) ${col("weight")}`,
+}
 
 export function DiskMap({
   token,
@@ -970,7 +1011,7 @@ export function DiskMap({
         }
       >
         <main className="flex min-h-0 flex-1 flex-col gap-3 px-6 pb-3">
-          <div className="flex min-h-0 flex-[1.15] gap-3">
+          <div className="flex min-h-28 flex-1 gap-3">
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
               <div className="flex items-center gap-2 border-b p-1.5">
                 <ToggleGroup
@@ -1024,85 +1065,156 @@ export function DiskMap({
                 )}
               </div>
               {tab === "files" ? (
-                <ul
-                  aria-label="Files"
-                  onKeyDown={onFilesKey}
-                  className="min-h-0 flex-1 overflow-y-auto py-1"
-                >
-                  {found?.hits.map((f, i) => (
-                    <li
-                      key={f.id}
-                      data-row={f.id}
-                      className={cn(
-                        "group flex items-center gap-1.5 pl-3 hover:bg-muted/50",
-                        (marks.has(f.id) || isHeld(hits[i].path)) &&
-                          "bg-muted hover:bg-muted"
-                      )}
-                    >
-                      <Pick
-                        name={f.name}
-                        on={marks.has(f.id) || isHeld(hits[i].path)}
-                        show={marks.size > 1}
-                        onFlip={(keys) => choose(keys, i, hits)}
+                <>
+                  <div
+                    style={FILE_COLUMNS}
+                    className="grid [scrollbar-gutter:stable] gap-3 overflow-hidden border-b py-1.5 pr-3 pl-[34px] text-xs text-muted-foreground"
+                  >
+                    <span>Name</span>
+                    <span className="relative">
+                      <Grip
+                        line
+                        name="name"
+                        label="Width of the names"
+                        className="inset-y-0 -left-3 w-3"
                       />
-                      <button
-                        type="button"
-                        aria-pressed={marks.has(f.id)}
-                        onClick={(e) => choose(e, i, hits)}
-                        onDoubleClick={() =>
-                          !f.dir && canOpen(f.name) && openFile(f.id)
-                        }
-                        className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-3 text-left text-sm outline-none focus-visible:underline"
+                      Folder
+                    </span>
+                    <span className="relative text-right">
+                      <Grip
+                        line
+                        grows={-1}
+                        name="weight"
+                        label="Width of the sizes"
+                        className="inset-y-0 -left-3 w-3"
+                      />
+                      Size
+                    </span>
+                  </div>
+                  <ul
+                    aria-label="Files"
+                    onKeyDown={onFilesKey}
+                    className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto py-1"
+                  >
+                    {found?.hits.map((f, i) => (
+                      <li
+                        key={f.id}
+                        data-row={f.id}
+                        className={cn(
+                          "group flex items-center gap-1.5 pl-3 hover:bg-muted/50",
+                          (marks.has(f.id) || isHeld(hits[i].path)) &&
+                            "bg-muted hover:bg-muted"
+                        )}
                       >
-                        <Media
-                          token={token}
-                          id={f.id}
-                          name={f.dir ? "" : f.name}
-                          className="max-w-[45%] shrink-0 gap-2"
-                          icon={
-                            f.dir ? (
-                              <FolderIcon className="size-4 shrink-0" />
-                            ) : (
-                              <span
-                                className="size-3 shrink-0 rounded-sm"
-                                style={{ background: COLOURS[f.kind] ?? PLAIN }}
-                              />
-                            )
+                        <Pick
+                          name={f.name}
+                          on={marks.has(f.id) || isHeld(hits[i].path)}
+                          show={marks.size > 1}
+                          onFlip={(keys) => choose(keys, i, hits)}
+                        />
+                        <button
+                          type="button"
+                          aria-pressed={marks.has(f.id)}
+                          onClick={(e) => choose(e, i, hits)}
+                          onDoubleClick={() =>
+                            !f.dir && canOpen(f.name) && openFile(f.id)
                           }
+                          style={FILE_COLUMNS}
+                          className="grid min-w-0 flex-1 items-center gap-3 py-1 pr-3 text-left text-sm outline-none focus-visible:underline"
                         >
-                          <span className="truncate" title={f.name}>
-                            {f.name}
+                          <Media
+                            token={token}
+                            id={f.id}
+                            name={f.dir ? "" : f.name}
+                            className="gap-2"
+                            icon={
+                              f.dir ? (
+                                <FolderIcon className="size-4 shrink-0" />
+                              ) : (
+                                <span
+                                  className="size-3 shrink-0 rounded-sm"
+                                  style={{
+                                    background: COLOURS[f.kind] ?? PLAIN,
+                                  }}
+                                />
+                              )
+                            }
+                          >
+                            <span className="truncate" title={f.name}>
+                              {f.name}
+                            </span>
+                          </Media>
+                          <span
+                            className="truncate text-xs text-muted-foreground"
+                            title={f.folder}
+                          >
+                            {f.folder}
                           </span>
-                        </Media>
-                        <span
-                          className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-                          title={f.folder}
-                        >
-                          {f.folder}
-                        </span>
-                        <span className="tabular-nums">{size(heft(f))}</span>
-                      </button>
-                    </li>
-                  ))}
-                  {found?.count === 0 && (
-                    <li className="px-3 py-2 text-sm text-muted-foreground">
-                      Nothing found on {drive.slice(0, 2)}
-                    </li>
-                  )}
-                </ul>
+                          <span className="text-right tabular-nums">
+                            {size(heft(f))}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                    {found?.count === 0 && (
+                      <li className="px-3 py-2 text-sm text-muted-foreground">
+                        Nothing found on {drive.slice(0, 2)}
+                      </li>
+                    )}
+                  </ul>
+                </>
               ) : (
                 <>
                   <div
+                    style={TREE_COLUMNS}
                     className={cn(
                       COLUMNS,
-                      "border-b px-3 py-1.5 text-xs text-muted-foreground"
+                      "[scrollbar-gutter:stable] overflow-hidden border-b px-3 py-1.5 text-xs text-muted-foreground"
                     )}
                   >
                     <span>Name</span>
-                    <span>Share of its folder</span>
-                    <span className="text-right">Size</span>
-                    <span className="text-right">Files</span>
-                    <span className="text-right">Folders</span>
+                    <span className="relative truncate overflow-visible">
+                      <Grip
+                        line
+                        grows={-1}
+                        name="share"
+                        label="Width of the shares"
+                        className="inset-y-0 -left-3 w-3"
+                      />
+                      <span className="block truncate">
+                        Share of its folder
+                      </span>
+                    </span>
+                    <span className="relative text-right">
+                      <Grip
+                        line
+                        grows={-1}
+                        name="size"
+                        label="Width of the sizes"
+                        className="inset-y-0 -left-3 w-3"
+                      />
+                      Size
+                    </span>
+                    <span className="relative text-right">
+                      <Grip
+                        line
+                        grows={-1}
+                        name="files"
+                        label="Width of the file counts"
+                        className="inset-y-0 -left-3 w-3"
+                      />
+                      Files
+                    </span>
+                    <span className="relative text-right">
+                      <Grip
+                        line
+                        grows={-1}
+                        name="folders"
+                        label="Width of the folder counts"
+                        className="inset-y-0 -left-3 w-3"
+                      />
+                      Folders
+                    </span>
                   </div>
                   <div
                     ref={tree}
@@ -1112,7 +1224,8 @@ export function DiskMap({
                     aria-label={`Folders on ${drive}`}
                     tabIndex={0}
                     onKeyDown={onKey}
-                    className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+                    style={TREE_COLUMNS}
+                    className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
                   >
                     {rows.map(({ part: p, level, of, held }, i) => (
                       <div
@@ -1229,45 +1342,63 @@ export function DiskMap({
               )}
             </div>
             {chart && mode === "blocks" && (
-              <div className="hidden w-52 flex-col overflow-hidden rounded-xl border min-[900px]:flex">
-                <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
-                  File types on {drive.slice(0, 2)}
-                </p>
-                <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5 text-sm">
-                  {chart.types.map((t, i) => (
-                    <li key={t.name}>
-                      <button
-                        type="button"
-                        aria-pressed={only === i}
-                        title={`${plural(t.files, "file")}. Click to show only these.`}
-                        onClick={() => setOnly((o) => (o === i ? null : i))}
-                        className="flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-muted"
-                      >
-                        <span
-                          className="size-3 shrink-0 rounded-sm"
-                          style={{ background: COLOURS[i] }}
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          .{t.name}
-                        </span>
-                        <span className="text-muted-foreground tabular-nums">
-                          {size(heft(t))}
-                        </span>
-                      </button>
+              <div
+                className="relative hidden max-w-[50%] shrink-0 min-[900px]:block"
+                style={{ width: sized("types") }}
+              >
+                <Grip
+                  grows={-1}
+                  name="types"
+                  label="Width of the file types"
+                  className="inset-y-0 -left-3 w-3"
+                />
+                <div className="flex h-full flex-col overflow-hidden rounded-xl border">
+                  <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+                    File types on {drive.slice(0, 2)}
+                  </p>
+                  <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5 text-sm">
+                    {chart.types.map((t, i) => (
+                      <li key={t.name}>
+                        <button
+                          type="button"
+                          aria-pressed={only === i}
+                          title={`${plural(t.files, "file")}. Click to show only these.`}
+                          onClick={() => setOnly((o) => (o === i ? null : i))}
+                          className="flex w-full items-center gap-2 rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-muted"
+                        >
+                          <span
+                            className="size-3 shrink-0 rounded-sm"
+                            style={{ background: COLOURS[i] }}
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            .{t.name}
+                          </span>
+                          <span className="text-muted-foreground tabular-nums">
+                            {size(heft(t))}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                    <li className="flex items-center gap-2 px-1.5 py-0.5">
+                      <span
+                        className="size-3 shrink-0 rounded-sm"
+                        style={{ background: PLAIN }}
+                      />
+                      Everything else
                     </li>
-                  ))}
-                  <li className="flex items-center gap-2 px-1.5 py-0.5">
-                    <span
-                      className="size-3 shrink-0 rounded-sm"
-                      style={{ background: PLAIN }}
-                    />
-                    Everything else
-                  </li>
-                </ul>
+                  </ul>
+                </div>
               </div>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="relative flex items-center gap-2">
+            <Grip
+              axis="y"
+              grows={-1}
+              name="chart"
+              label="Height of the chart"
+              className="inset-x-0 -top-3 h-3"
+            />
             <p className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
               {hover
                 ? `${hover.path}, ${size(hover.size)}`
@@ -1303,7 +1434,10 @@ export function DiskMap({
               <ToggleGroupItem value="pie">Pie</ToggleGroupItem>
             </ToggleGroup>
           </div>
-          <div className="min-h-0 flex-1">
+          <div
+            className="min-h-12 shrink"
+            style={{ flexBasis: sized("chart") }}
+          >
             {mode === "blocks" ? (
               <Blocks
                 chart={chart}

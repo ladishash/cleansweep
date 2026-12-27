@@ -159,6 +159,16 @@ export function ProgramList({
               {apps
                 ? `${plural(apps.length, "program")} installed`
                 : "Reading the list of programs"}
+              {update && (
+                <button
+                  type="button"
+                  onClick={onUpdate}
+                  className="ml-3 inline-flex items-center gap-1.5 text-foreground underline-offset-4 outline-none hover:underline focus-visible:underline"
+                >
+                  <span className="size-1.5 rounded-full bg-emerald-500" />
+                  New update: {update} is out
+                </button>
+              )}
             </p>
           </div>
           <div className="flex gap-2">
