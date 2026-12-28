@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Empty,
   EmptyDescription,
@@ -46,9 +47,9 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu"
 import { cn } from "@/lib/utils"
-import { api, formatSize, plural, type App } from "@/lib/api"
+import { ago, api, formatSize, plural, type App } from "@/lib/api"
 
-type Sort = "name" | "size" | "newest"
+type Sort = "name" | "size" | "newest" | "opened"
 
 const icons = new Map<string, string | null>()
 let queue: Promise<unknown> = Promise.resolve()
@@ -84,7 +85,9 @@ export function AppIcon({ id }: { id: string }) {
 function details(app: App) {
   if (app.place === "gone") return `Its folder is gone: ${app.dir}`
   if (app.place === "away") return `On a drive that isn't connected: ${app.dir}`
-  const source = app.publisher || (app.kind === "steam" ? "Steam" : "")
+  const source =
+    app.publisher ||
+    ({ steam: "Steam", epic: "Epic Games" } as Record<string, string>)[app.kind]
   const store = app.kind === "store" && "Microsoft Store app"
   return (
     [source, store, app.version && `version ${app.version}`]
@@ -98,6 +101,7 @@ export function ProgramList({
   query,
   onQuery,
   onPick,
+  onPickMany,
   onFolder,
   onOld,
   onShow,
@@ -111,6 +115,8 @@ export function ProgramList({
   query: string
   onQuery: (q: string) => void
   onPick: (app: App) => void
+  /** Uninstalls several programs one after another. */
+  onPickMany: (apps: App[]) => void
   onFolder: () => void
   onOld: () => void
   /** Opens the folder of a program. */
@@ -129,7 +135,12 @@ export function ProgramList({
     "name",
     "size",
     "newest",
+    "opened",
   ])
+  const [ticked, setTicked] = React.useState<ReadonlySet<string>>(new Set())
+  // A program can disappear from the list while it is ticked.
+  const chosen = (apps ?? []).filter((a) => ticked.has(a.id))
+  const total = formatSize(chosen.reduce((n, a) => n + a.size, 0))
   const [columns, setColumns] = usePref("columns", "2", ["1", "2", "3", "4"])
   const [rows, setRows] = usePref("rows", "normal", ["normal", "compact"])
   const compact = rows === "compact"
@@ -146,6 +157,9 @@ export function ProgramList({
     if (sort === "size") list.sort((a, b) => b.size - a.size)
     if (sort === "newest")
       list.sort((a, b) => b.installed.localeCompare(a.installed))
+    // Longest ago first. Where Windows doesn't know, that says nothing, so those come last.
+    if (sort === "opened")
+      list.sort((a, b) => (a.used ?? Infinity) - (b.used ?? Infinity) || 0)
     return list
   }, [apps, query, sort])
 
@@ -227,6 +241,12 @@ export function ProgramList({
             <ToggleGroupItem value="name">Name</ToggleGroupItem>
             <ToggleGroupItem value="size">Size</ToggleGroupItem>
             <ToggleGroupItem value="newest">Newest</ToggleGroupItem>
+            <ToggleGroupItem
+              value="opened"
+              title="The ones you haven't opened for the longest time first"
+            >
+              Last opened
+            </ToggleGroupItem>
           </ToggleGroup>
           <ToggleGroup
             aria-label="Columns"
@@ -349,6 +369,18 @@ export function ProgramList({
                   tight && "gap-2.5"
                 )}
               >
+                <Checkbox
+                  aria-label={`Select ${app.name}`}
+                  checked={ticked.has(app.id)}
+                  onCheckedChange={(on) =>
+                    setTicked((old) => {
+                      const next = new Set(old)
+                      if (on) next.add(app.id)
+                      else next.delete(app.id)
+                      return next
+                    })
+                  }
+                />
                 <ItemMedia
                   className={cn(
                     "translate-y-0! self-center!",
@@ -363,6 +395,7 @@ export function ProgramList({
                     title={[
                       app.name,
                       details(app),
+                      app.used && `Last opened ${ago(app.used)}`,
                       app.place === "here" && app.dir,
                     ]
                       .filter(Boolean)
@@ -372,7 +405,14 @@ export function ProgramList({
                   </ItemTitle>
                   {!compact && (
                     <ItemDescription className="line-clamp-1">
-                      {[tight && formatSize(app.size), details(app)]
+                      {[
+                        sort === "opened" &&
+                          (app.used
+                            ? `Opened ${ago(app.used)}`
+                            : "Not known when it was opened"),
+                        tight && formatSize(app.size),
+                        details(app),
+                      ]
                         .filter(Boolean)
                         .join(", ")}
                     </ItemDescription>
@@ -427,6 +467,36 @@ export function ProgramList({
           </ItemGroup>
         </RowMenu>
       </main>
+      {chosen.length > 0 && (
+        <footer
+          className={cn(
+            "flex items-center justify-between gap-4 border-t py-4",
+            edge
+          )}
+        >
+          <p className="text-sm text-muted-foreground">
+            {plural(chosen.length, "program")} selected{total && `, ${total}`}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={() => setTicked(new Set())}
+            >
+              Clear
+            </Button>
+            <Button
+              size="lg"
+              onClick={() =>
+                chosen.length === 1 ? onPick(chosen[0]) : onPickMany(chosen)
+              }
+            >
+              <Trash2Icon data-icon="inline-start" />
+              Uninstall selected
+            </Button>
+          </div>
+        </footer>
+      )}
     </>
   )
 }

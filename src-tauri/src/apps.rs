@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum Kind { #[default] Desktop, Steam, Store, Folder }
+pub enum Kind { #[default] Desktop, Steam, Epic, Store, Folder }
 
 /// Whether the program's folder is still where it should be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Default)]
@@ -45,6 +45,8 @@ pub struct App {
     pub size: u64,
     /// YYYYMMDD
     pub installed: String,
+    /// When it was last opened, in seconds since 1970. None when nobody knows.
+    pub used: Option<u64>,
     pub kind: Kind,
     pub has_uninstaller: bool,
     /// Only for a picked folder: how many programs lie in it, when it is a collection.
@@ -112,6 +114,7 @@ pub fn uninstall_command(app: &App) -> Option<(String, String)> {
         // Through Explorer, so Steam doesn't get started with admin rights.
         return Some((crate::win::explorer(), format!("\"steam://uninstall/{id}\"")));
     }
+    if app.kind == Kind::Epic { return app.has_uninstaller.then(|| (crate::win::explorer(), format!("\"{}\"", crate::epic::LIBRARY))) }
     let (exe, args) = split_command(app.uninstall.as_deref()?);
     let is_msi = Path::new(&exe).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("msiexec"));
     // Many MSI programs register "change" instead of "remove".
@@ -123,7 +126,7 @@ pub fn uninstall_command(app: &App) -> Option<(String, String)> {
 
 pub fn is_installed(app: &App) -> bool {
     match app.kind {
-        Kind::Steam => app.manifest.as_ref().is_some_and(|m| m.exists()),
+        Kind::Steam | Kind::Epic => app.manifest.as_ref().is_some_and(|m| m.exists()),
         Kind::Desktop => app.reg_key.as_deref().is_some_and(|k| reg::read_string(k, "DisplayName").is_some()),
         Kind::Store => app.family.as_deref().is_some_and(crate::store::is_installed),
         Kind::Folder => false,
@@ -181,7 +184,7 @@ pub fn steam_libraries(env: &Env) -> Vec<PathBuf> {
     libs
 }
 
-struct SteamGame { name: String, dir: Option<PathBuf>, size: u64, manifest: PathBuf }
+struct SteamGame { name: String, dir: Option<PathBuf>, size: u64, manifest: PathBuf, used: Option<u64> }
 
 fn steam_games(env: &Env) -> HashMap<String, SteamGame> {
     let mut out = HashMap::new();
@@ -199,6 +202,7 @@ fn steam_games(env: &Env) -> HashMap<String, SteamGame> {
                 dir: plain.then(|| apps.join("common").join(folder)),
                 size: one("SizeOnDisk").parse().unwrap_or(0),
                 manifest: e.path(),
+                used: one("LastPlayed").parse().ok().filter(|t| *t > 0),
             });
         }
     }
@@ -221,7 +225,7 @@ pub fn load(env: &Env) -> Vec<App> {
                 publisher: get("Publisher").unwrap_or_default(),
                 version: get("DisplayVersion").unwrap_or_default(),
                 size: reg::read_u32(&k, "EstimatedSize").unwrap_or(0) as u64 * 1024,
-                installed: get("InstallDate").filter(|d| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit())).unwrap_or_default(),
+                installed: get("InstallDate").filter(|d| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()) && ("01".."13").contains(&&d[4..6]) && ("01".."32").contains(&&d[6..])).unwrap_or_default(),
                 uninstall: get("UninstallString"),
                 icon: get("DisplayIcon"),
                 reg_key: Some(k.clone()),
@@ -236,6 +240,7 @@ pub fn load(env: &Env) -> Vec<App> {
                     app.dir = g.dir;
                     app.size = g.size;
                     app.manifest = Some(g.manifest);
+                    app.used = g.used;
                 }
             } else {
                 app.dir = get("InstallLocation").and_then(|d| tidy_dir(&d));
@@ -252,15 +257,17 @@ pub fn load(env: &Env) -> Vec<App> {
     for (id, g) in games {
         if g.name.is_empty() { continue }
         list.push(App {
-            id: format!("steam:{id}"), name: g.name, dir: g.dir, size: g.size, kind: Kind::Steam, steam_id: Some(id), manifest: Some(g.manifest),
+            id: format!("steam:{id}"), name: g.name, dir: g.dir, size: g.size, kind: Kind::Steam, steam_id: Some(id), manifest: Some(g.manifest), used: g.used,
             has_uninstaller: true, ..Default::default()
         });
     }
     find_folders(env, &mut list);
+    crate::epic::add(env, &mut list);
     for a in &mut list {
         a.place = Place::of(a.dir.as_deref());
         // What it said when it was installed is of no use any more.
         if a.place == Place::Gone { a.size = 0 }
+        if a.installed.is_empty() && a.place == Place::Here && a.dir.as_deref().is_some_and(|d| crate::scan::owns(a, d)) { a.installed = a.dir.as_deref().and_then(crate::usage::made).unwrap_or_default() }
     }
     if env.system { list.extend(crate::store::load()) }
     list.sort_by_cached_key(|a| a.name.to_lowercase());

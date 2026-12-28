@@ -3,7 +3,6 @@
 import { useSavedSizes } from "@/components/grip"
 
 import * as React from "react"
-import { TriangleAlertIcon, XIcon } from "lucide-react"
 
 import { Connected } from "@/components/connected"
 import {
@@ -15,11 +14,12 @@ import {
 import {
   Leftovers,
   OLD_LEFTOVERS,
+  programs,
   several,
   type Choices,
 } from "@/components/leftovers"
 import { ProgramList } from "@/components/program-list"
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
+import { Toasts, type Toast } from "@/components/toasts"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -47,32 +47,41 @@ import {
   plural,
   type App,
   type Drive,
-  type Item,
   type Report,
   type Scan,
   type Trace,
   type Update,
 } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
 type Screen =
   | { at: "list" }
   | { at: "mapping"; drive: string }
   | { at: "drives"; drives: Drive[] }
   | { at: "map" }
-  | { at: "tracing"; path: string }
+  // `under`: what stays on screen while a small note says that something is going on.
+  | { at: "tracing"; path: string; under: Screen }
   | { at: "connected"; trace: Trace }
   // `folder`: a picked folder that goes together with the program.
-  | { at: "uninstalling"; app: App; folder: App | null; started: boolean }
-  | { at: "scanning"; app: App }
+  | {
+      at: "uninstalling"
+      app: App
+      folder: App | null
+      started: boolean
+      /** Set when several programs go one after another. */
+      batch: { apps: App[]; at: number } | null
+    }
+  | { at: "scanning"; app: App; under: Screen }
   | {
       at: "leftovers"
       app: App
       folder: App | null
+      /** The programs `scan.owners` points to. */
+      programs: App[]
       scan: Scan
       choices: Choices
       removing: boolean
     }
-  | { at: "done"; app: App; removed: Item[]; report: Report }
 
 /** `disk`: the window of the disk map. The program list and the updates live in the main window. */
 export function CleanSweep({ disk = false }: { disk?: boolean }) {
@@ -84,10 +93,18 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
   )
   // The program stays set while the dialog fades out, so its text doesn't change on the way.
   const [asked, setAsked] = React.useState<App | null>(null)
+  const [askedMany, setAskedMany] = React.useState<App[]>([])
+  const [askingMany, setAskingMany] = React.useState(false)
   const [askedFolder, setAskedFolder] = React.useState<App | null>(null)
   const [asking, setAsking] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [notice, setNotice] = React.useState<string | null>(null)
+  const [toasts, setToasts] = React.useState<Toast[]>([])
+  const lastToast = React.useRef(0)
+  const tell = React.useCallback((toast: Omit<Toast, "id">) => {
+    const id = ++lastToast.current
+    // More than three would cover too much of the screen.
+    setToasts((old) => [...old.slice(-2), { ...toast, id }])
+  }, [])
   const [update, setUpdate] = React.useState<Update | null>(null)
   const [updating, setUpdating] = React.useState<"no" | "asking" | "busy">("no")
   // Set while the user works from the disk map. "Back" then leads there.
@@ -103,10 +120,33 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
   const working = React.useRef(false)
   const changedAt = React.useRef(0)
 
+  /** What the folders of the programs really take, as far as that is known. */
+  const [sizes, setSizes] = React.useState<Record<string, number>>({})
+  const measured = React.useRef(new Set<string>())
+  const sized = React.useMemo(
+    () =>
+      apps?.map((a) =>
+        a.id in sizes && (a.place === "here" || a.kind === "store")
+          ? { ...a, size: sizes[a.id] }
+          : a
+      ) ?? null,
+    [apps, sizes]
+  )
+
   const refresh = React.useCallback(async () => {
     if (disk) return
     try {
-      setApps(await api.listApps())
+      const list = await api.listApps()
+      setApps(list)
+      // Measuring takes a while, so each program only gets it once.
+      const key = (a: App) => `${a.id}|${a.version}`
+      const todo = list.filter((a) => !measured.current.has(key(a)))
+      for (const a of todo) measured.current.add(key(a))
+      if (todo.length)
+        api
+          .appSizes(todo.map((a) => a.id))
+          .then((found) => setSizes((old) => ({ ...old, ...found })))
+          .catch(() => {})
     } catch (e) {
       setApps((old) => old ?? [])
       setError(errorText(e))
@@ -173,6 +213,25 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     setScreen(next)
     return ++turn.current
   }, [])
+
+  /** For what only takes a moment: the screen stays, and a note in the corner says what is going on. */
+  const wait = React.useCallback(
+    (next: { at: "tracing"; path: string } | { at: "scanning"; app: App }) => {
+      const otherwise = base()
+      setError(null)
+      setScreen((now) => ({
+        ...next,
+        under:
+          now.at === "scanning" || now.at === "tracing"
+            ? now.under
+            : ["list", "map", "leftovers", "connected"].includes(now.at)
+              ? now
+              : otherwise,
+      }))
+      return ++turn.current
+    },
+    [base]
+  )
 
   function home() {
     go(base())
@@ -323,13 +382,12 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
 
   async function checkUpdate() {
     setError(null)
-    setNotice(null)
     if (update) return setUpdating("asking")
     try {
       const found = await api.checkUpdate()
       setUpdate(found)
       if (found) setUpdating("asking")
-      else setNotice("You have the newest version.")
+      else tell({ title: "You have the newest version" })
     } catch (e) {
       setError(errorText(e))
     }
@@ -347,6 +405,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
 
   /** What was selected in the disk map, for a second scan. */
   const selected = React.useRef({ token: 0, ids: [] as number[] })
+  /** The programs that were uninstalled together, for the same reason. */
+  const together = React.useRef<App[]>([])
 
   const scan = React.useCallback(
     async (
@@ -354,7 +414,7 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
       folder: App | null = null,
       choices: Choices = new Map()
     ) => {
-      const mine = go({ at: "scanning", app })
+      const mine = wait({ at: "scanning", app })
       try {
         const result =
           app.id === OLD_LEFTOVERS.id
@@ -364,12 +424,33 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
                   selected.current.token,
                   selected.current.ids
                 )
-              : await api.scan(app.id, folder?.id)
-        if (mine === turn.current)
+              : app.id === "programs"
+                ? await api.scanPrograms(together.current.map((a) => a.id))
+                : await api.scan(app.id, folder?.id)
+        if (mine !== turn.current) return
+        const many = app.id === "programs"
+        if (
+          !result.items.length &&
+          !result.stillInstalled &&
+          (many || !result.notes.length)
+        ) {
+          setScreen(base())
+          void refresh()
+          tell({
+            title:
+              app.id === "several" ? "Nothing to remove" : "No leftovers found",
+            text:
+              result.notes.join(" ") ||
+              (app.id === OLD_LEFTOVERS.id
+                ? "No folders or registry entries of programs that are gone."
+                : `${app.name} left no files or registry entries behind.`),
+          })
+        } else
           setScreen({
             at: "leftovers",
             app,
             folder,
+            programs: many ? together.current : [],
             scan: result,
             choices,
             removing: false,
@@ -381,20 +462,48 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
         setError(errorText(e))
       }
     },
-    [base, go, refresh]
+    [base, refresh, tell, wait]
   )
 
   async function uninstall(app: App, folder: App | null) {
-    const mine = go({ at: "uninstalling", app, folder, started: false })
+    const next = { at: "uninstalling", app, folder, batch: null } as const
+    const mine = go({ ...next, started: false })
     try {
       await api.startUninstall(app.id)
-      if (mine === turn.current)
-        setScreen({ at: "uninstalling", app, folder, started: true })
+      if (mine === turn.current) setScreen({ ...next, started: true })
     } catch (e) {
       if (mine !== turn.current) return
       setScreen(base())
       setError(errorText(e))
     }
+  }
+
+  /** Runs the uninstallers one after another, starting with the one at `from`. */
+  async function uninstallMany(apps: App[], from = 0): Promise<void> {
+    // Without an uninstaller there is nothing to wait for, only things to find afterwards.
+    const at = apps.findIndex((a, i) => i >= from && a.hasUninstaller)
+    if (at < 0) return leftoversOf(apps)
+    const app = apps[at]
+    const next = {
+      at: "uninstalling",
+      app,
+      folder: null,
+      batch: { apps, at },
+    } as const
+    const mine = go({ ...next, started: false })
+    try {
+      await api.startUninstall(app.id)
+      if (mine === turn.current) setScreen({ ...next, started: true })
+    } catch (e) {
+      if (mine !== turn.current) return
+      tell({ title: `Skipped ${app.name}`, text: errorText(e) })
+      return uninstallMany(apps, at + 1)
+    }
+  }
+
+  function leftoversOf(apps: App[]) {
+    together.current = apps
+    void scan(programs(apps.length))
   }
 
   function ask(app: App, folder: App | null = null) {
@@ -416,7 +525,7 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     id?: string,
     read = () => api.traceFolder(id)
   ) {
-    const mine = go({ at: "tracing", path })
+    const mine = wait({ at: "tracing", path })
     try {
       const trace = await read()
       if (mine !== turn.current) return
@@ -462,12 +571,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
     setScreen({ ...screen, removing: true })
     try {
       const report = await api.remove(scan.token, ids)
-      go({
-        at: "done",
-        app,
-        removed: scan.items.filter((i) => report.removed.includes(i.id)),
-        report,
-      })
+      home()
+      tell(outcome(app, scan, report, () => api.openBackup().catch(showError)))
     } catch (e) {
       setScreen({ ...screen, removing: false })
       setError(errorText(e))
@@ -478,9 +583,35 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
 
   const showError = (e: unknown) => setError(errorText(e))
 
+  const waiting = screen.at === "scanning" || screen.at === "tracing"
+  const shown = waiting ? screen.under : screen
+  const busy = waiting && {
+    title:
+      screen.at === "tracing"
+        ? "Looking at the folder"
+        : screen.app.id === OLD_LEFTOVERS.id
+          ? "Looking for old leftovers"
+          : screen.app.id === "several"
+            ? `Looking at ${screen.app.name}`
+            : `Looking for leftovers of ${screen.app.name}`,
+    text:
+      screen.at === "tracing"
+        ? screen.path
+        : screen.app.id === OLD_LEFTOVERS.id
+          ? "Comparing folders and registry entries with what is installed."
+          : "Checking folders, AppData and the registry.",
+    onCancel: () => {
+      go(screen.under)
+      void refresh()
+    },
+  }
+
   return (
     <div
-      className="flex h-svh flex-col select-none"
+      className={cn(
+        "flex h-svh flex-col select-none",
+        waiting && "cursor-progress"
+      )}
       // The second half of a double-click must not press a button on the next screen. Keyboard clicks have detail 0.
       onClickCapture={(e) => {
         // The drive bar stays where it is, so nothing there can be hit by accident.
@@ -491,190 +622,150 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
         }
       }}
     >
-      {error && (
-        <div className="page-x pt-4">
-          <Alert variant="destructive">
-            <TriangleAlertIcon />
-            <AlertDescription>{error}</AlertDescription>
-            <AlertAction>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Close this message"
-                onClick={() => setError(null)}
-              >
-                <XIcon />
-              </Button>
-            </AlertAction>
-          </Alert>
-        </div>
-      )}
-      {notice && screen.at === "list" && (
-        <div className="page-x pt-4">
-          <Alert>
-            <AlertDescription>{notice}</AlertDescription>
-            <AlertAction>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Close this message"
-                onClick={() => setNotice(null)}
-              >
-                <XIcon />
-              </Button>
-            </AlertAction>
-          </Alert>
-        </div>
-      )}
-      {screen.at === "drives" && (
-        <DrivePicker drives={screen.drives} onPick={(d) => void openMap(d)} />
-      )}
-      {(screen.at === "mapping" || (screen.at === "map" && map)) && (
-        <div className="flex min-h-0 flex-1">
-          <DriveBar
-            drives={drives}
-            drive={screen.at === "mapping" ? screen.drive : map!.drive}
-            onPick={(d) => void openMap(d)}
-            update={update?.version ?? null}
-            onUpdate={() => void checkUpdate()}
-          />
-          <div className="flex min-w-0 flex-1 flex-col">
-            {screen.at === "mapping" ? (
-              <Mapping
-                drive={screen.drive}
-                onCancel={() => {
-                  void api.mapCancel()
-                  void chooseDrive()
-                }}
-              />
-            ) : (
-              <DiskMap
-                key={map!.token}
-                token={map!.token}
-                drive={map!.drive}
-                drives={drives}
-                newer={newer.drive === map!.drive && newer.token > map!.token}
-                onNewer={() => void openMap(map!.drive)}
-                memory={map!.memory}
-                onRefresh={() => void openMap(map!.drive, true)}
-                onRemove={(ids, path) => {
-                  if (ids.length === 1)
-                    return void look(path, undefined, () =>
-                      api.mapTrace(map!.token, ids[0])
-                    )
-                  selected.current = { token: map!.token, ids }
-                  void scan(several(ids.length))
-                }}
-                onError={showError}
-                goto={map!.goto ?? null}
-                onWent={() => setMap((m) => m && { ...m, goto: null })}
-              />
-            )}
+      {/* Nothing behind the note can be pressed, so the next screen never comes up under a click. */}
+      <div className="contents" inert={waiting}>
+        {shown.at === "drives" && (
+          <DrivePicker drives={shown.drives} onPick={(d) => void openMap(d)} />
+        )}
+        {(shown.at === "mapping" || (shown.at === "map" && map)) && (
+          <div className="flex min-h-0 flex-1">
+            <DriveBar
+              drives={drives}
+              drive={shown.at === "mapping" ? shown.drive : map!.drive}
+              onPick={(d) => void openMap(d)}
+              update={update?.version ?? null}
+              onUpdate={() => void checkUpdate()}
+            />
+            <div className="flex min-w-0 flex-1 flex-col">
+              {shown.at === "mapping" ? (
+                <Mapping
+                  drive={shown.drive}
+                  onCancel={() => {
+                    void api.mapCancel()
+                    void chooseDrive()
+                  }}
+                />
+              ) : (
+                <DiskMap
+                  key={map!.token}
+                  token={map!.token}
+                  drive={map!.drive}
+                  drives={drives}
+                  newer={newer.drive === map!.drive && newer.token > map!.token}
+                  onNewer={() => void openMap(map!.drive)}
+                  memory={map!.memory}
+                  onRefresh={() => void openMap(map!.drive, true)}
+                  onRemove={(ids, path) => {
+                    if (ids.length === 1)
+                      return void look(path, undefined, () =>
+                        api.mapTrace(map!.token, ids[0])
+                      )
+                    selected.current = { token: map!.token, ids }
+                    void scan(several(ids.length))
+                  }}
+                  onError={showError}
+                  goto={map!.goto ?? null}
+                  onWent={() => setMap((m) => m && { ...m, goto: null })}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      )}
-      {screen.at === "list" && (
-        <ProgramList
-          apps={apps}
-          query={query}
-          onQuery={setQuery}
-          onPick={(app) => ask(app)}
-          onFolder={pickFolder}
-          onOld={() => void scan(OLD_LEFTOVERS)}
-          onShow={(app) =>
-            (app.kind === "store"
-              ? api.showStoreData(app.id)
-              : api.showApp(app.id)
-            ).catch(showError)
-          }
-          onLocate={(dir) => api.showInMap(dir).catch(showError)}
-          onMap={() => api.openDisk().catch(showError)}
-          onUpdate={() => void checkUpdate()}
-          update={update?.version ?? null}
-          onRefresh={() => {
-            setError(null)
-            setApps(null)
-            void refresh()
-          }}
-        />
-      )}
-      {screen.at === "tracing" && (
-        <Message title="Looking at the folder" text={screen.path} busy>
-          <Button variant="outline" onClick={home}>
-            Cancel
-          </Button>
-        </Message>
-      )}
-      {screen.at === "connected" && (
-        <Connected
-          trace={screen.trace}
-          back={back}
-          onBack={home}
-          onFolder={(folder) =>
-            folder.hasUninstaller ? ask(folder) : void scan(folder)
-          }
-          onMain={(folder) => void look(folder.dir ?? folder.name, folder.id)}
-          onProgram={(app, folder) => ask(app, folder)}
-        />
-      )}
-      {screen.at === "uninstalling" && (
-        <Uninstalling
-          app={screen.app}
-          started={screen.started}
-          onScan={() => scan(screen.app, screen.folder)}
-          onFail={(e) => {
-            home()
-            setError(e)
-          }}
-          onCancel={home}
-        />
-      )}
-      {screen.at === "scanning" && (
-        <Message
-          title={
-            screen.app.id === OLD_LEFTOVERS.id
-              ? "Looking for old leftovers"
-              : screen.app.id === "several"
-                ? `Looking at ${screen.app.name}`
-                : `Looking for leftovers of ${screen.app.name}`
-          }
-          text={
-            screen.app.id === OLD_LEFTOVERS.id
-              ? "Comparing folders and registry entries with what is installed."
-              : "Checking its folders, AppData and the registry."
-          }
-          busy
-        >
-          <Button variant="outline" onClick={home}>
-            Cancel
-          </Button>
-        </Message>
-      )}
-      {screen.at === "leftovers" && (
-        <Leftovers
-          app={screen.app}
-          folder={screen.folder}
-          scan={screen.scan}
-          choices={screen.choices}
-          removing={screen.removing}
-          onRemove={remove}
-          onRescan={() => scan(screen.app, screen.folder, screen.choices)}
-          onBack={home}
-          back={back}
-          onShow={(id) => api.showItem(screen.scan.token, id).catch(showError)}
-          onLocate={disk ? undefined : (p) => api.showInMap(p).catch(showError)}
-        />
-      )}
-      {screen.at === "done" && (
-        <Done
-          app={screen.app}
-          removed={screen.removed}
-          report={screen.report}
-          back={back}
-          onBack={home}
-          onBackup={() => api.openBackup().catch(showError)}
-        />
-      )}
+        )}
+        {shown.at === "list" && (
+          <ProgramList
+            apps={sized}
+            query={query}
+            onQuery={setQuery}
+            onPick={(app) => ask(app)}
+            onPickMany={(picked) => {
+              setAskedMany(picked)
+              setAskingMany(true)
+            }}
+            onFolder={pickFolder}
+            onOld={() => void scan(OLD_LEFTOVERS)}
+            onShow={(app) =>
+              (app.kind === "store"
+                ? api.showStoreData(app.id)
+                : api.showApp(app.id)
+              ).catch(showError)
+            }
+            onLocate={(dir) => api.showInMap(dir).catch(showError)}
+            onMap={() => api.openDisk().catch(showError)}
+            onUpdate={() => void checkUpdate()}
+            update={update?.version ?? null}
+            onRefresh={() => {
+              setError(null)
+              measured.current.clear()
+              setApps(null)
+              void refresh()
+            }}
+          />
+        )}
+        {shown.at === "connected" && (
+          <Connected
+            trace={shown.trace}
+            back={back}
+            onBack={home}
+            onFolder={(folder) =>
+              folder.hasUninstaller ? ask(folder) : void scan(folder)
+            }
+            onMain={(folder) => void look(folder.dir ?? folder.name, folder.id)}
+            onProgram={(app, folder) => ask(app, folder)}
+          />
+        )}
+        {screen.at === "uninstalling" && (
+          <Uninstalling
+            // Each program of a series starts with a fresh count.
+            key={screen.app.id}
+            app={screen.app}
+            started={screen.started}
+            batch={screen.batch}
+            onScan={() =>
+              screen.batch
+                ? void uninstallMany(screen.batch.apps, screen.batch.at + 1)
+                : void scan(screen.app, screen.folder)
+            }
+            onFail={(e) => {
+              if (screen.batch) {
+                tell({ title: `Skipped ${screen.app.name}`, text: e })
+                return void uninstallMany(
+                  screen.batch.apps,
+                  screen.batch.at + 1
+                )
+              }
+              home()
+              setError(e)
+            }}
+            onCancel={() =>
+              screen.batch
+                ? leftoversOf(screen.batch.apps.slice(0, screen.batch.at + 1))
+                : home()
+            }
+          />
+        )}
+        {shown.at === "leftovers" && (
+          <Leftovers
+            // A new scan starts with its own ticks.
+            key={shown.scan.token}
+            app={shown.app}
+            folder={shown.folder}
+            programs={shown.programs}
+            scan={shown.scan}
+            choices={shown.choices}
+            removing={shown.removing}
+            onKeep={(id, on) => api.keepItem(shown.scan.token, id, on)}
+            onError={showError}
+            onRemove={remove}
+            onRescan={() => scan(shown.app, shown.folder, shown.choices)}
+            onBack={home}
+            back={back}
+            onShow={(id) => api.showItem(shown.scan.token, id).catch(showError)}
+            onLocate={
+              disk ? undefined : (p) => api.showInMap(p).catch(showError)
+            }
+          />
+        )}
+      </div>
 
       <AlertDialog
         open={updating !== "no"}
@@ -720,6 +811,8 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
                 <StoreWarning key={asked.id} app={asked} folder={askedFolder} />
               ) : asked?.place === "gone" && !asked.hasUninstaller ? (
                 `Its folder ${asked.dir} no longer exists, so it was probably deleted by hand. CleanSweep looks for what is left of it, such as its entry in this list.`
+              ) : asked?.kind === "epic" && asked.hasUninstaller ? (
+                `The Epic Games Launcher opens first, and you uninstall it in the Library there. After that, CleanSweep shows what was left behind${askedFolder ? `, together with ${askedFolder.dir}` : ""}, and you choose what to remove.`
               ) : asked?.hasUninstaller ? (
                 `Its own uninstaller opens first. After that, CleanSweep shows what was left behind${askedFolder ? `, together with ${askedFolder.dir}` : ""}, and you choose what to remove.`
               ) : (
@@ -758,6 +851,61 @@ export function CleanSweep({ disk = false }: { disk?: boolean }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AlertDialog open={askingMany} onOpenChange={setAskingMany}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Uninstall {plural(askedMany.length, "program")}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Their uninstallers open one after another. After the last one,
+              CleanSweep shows what they left behind, and you choose what to
+              remove.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-52 divide-y overflow-y-auto rounded-2xl border text-sm">
+            {askedMany.map((a) => (
+              <li key={a.id} className="px-3.5 py-2">
+                <span className="block wrap-anywhere">{a.name}</span>
+                {a.kind === "store" && (
+                  <span className="block text-xs text-destructive">
+                    Windows removes it right away, with its settings and saves.
+                    Those don&apos;t go to the Recycle Bin.
+                  </span>
+                )}
+                {!a.hasUninstaller && (
+                  <span className="block text-xs text-muted-foreground">
+                    It has no working uninstaller, so CleanSweep only looks for
+                    its files.
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                // A second click can still land while the dialog closes.
+                if (!askingMany) return
+                setAskingMany(false)
+                void uninstallMany(askedMany)
+              }}
+            >
+              Uninstall all
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Toasts
+        toasts={toasts}
+        onClose={(id) => setToasts((old) => old.filter((t) => t.id !== id))}
+        error={error}
+        onCloseError={() => setError(null)}
+        busy={busy || null}
+      />
     </div>
   )
 }
@@ -875,6 +1023,7 @@ function StoreWarning({ app, folder }: { app: App; folder: App | null }) {
 function Uninstalling({
   app,
   started,
+  batch,
   onScan,
   onCancel,
   onFail,
@@ -882,6 +1031,8 @@ function Uninstalling({
   app: App
   /** False while the uninstaller is still being opened. */
   started: boolean
+  batch: { apps: App[]; at: number } | null
+  /** Moves on: to the leftovers, or to the next program of a series. */
   onScan: () => void
   onCancel: () => void
   onFail: (error: string) => void
@@ -910,6 +1061,7 @@ function Uninstalling({
           !s.running &&
             s.installed &&
             app.kind !== "steam" &&
+            app.kind !== "epic" &&
             app.kind !== "store"
             ? "closed"
             : "open"
@@ -931,111 +1083,76 @@ function Uninstalling({
     }
   }, [app.id, app.kind, started])
 
+  const then = batch
+    ? batch.at + 1 < batch.apps.length
+      ? "The next one starts by itself when it is done."
+      : "The search for leftovers starts by itself when it is done."
+    : "The search for leftovers starts by itself when it is done."
   const text = {
     open:
       app.kind === "store"
-        ? "Windows is removing it. The search for leftovers starts by itself when it is done."
-        : app.kind === "folder"
-          ? "Follow the steps in its uninstaller. When it is done, look for leftovers."
-          : "Follow the steps in its uninstaller. The search for leftovers starts by itself when it is done.",
-    closed:
-      "The uninstaller closed, but the program is still installed. If another window is still working, wait for it. If you cancelled it, go back.",
-    lost: "CleanSweep can't tell whether the uninstaller is done. When it is, look for leftovers yourself.",
+        ? `Windows is removing it. ${then}`
+        : app.kind === "epic"
+          ? `In the Epic Games Launcher, open Library, click the three dots next to the game and choose Uninstall. ${then}`
+          : app.kind === "folder"
+            ? "Follow the steps in its uninstaller. When it is done, look for leftovers."
+            : `Follow the steps in its uninstaller. ${then}`,
+    closed: `The uninstaller closed, but the program is still installed. If another window is still working, wait for it. If you cancelled it, ${batch ? "skip it" : "go back"}.`,
+    lost: `CleanSweep can't tell whether the uninstaller is done. When it is, ${batch ? "go on to the next one" : "look for leftovers yourself"}.`,
   }[state]
 
   return (
-    <Message busy title={`Uninstalling ${app.name}`} text={text}>
+    <Message
+      busy
+      title={`Uninstalling ${app.name}${batch ? ` (${batch.at + 1} of ${batch.apps.length})` : ""}`}
+      text={text}
+    >
       <Button variant="outline" onClick={onCancel}>
-        Back
+        {batch ? "Stop here" : "Back"}
       </Button>
       {(app.kind !== "store" || state === "lost") && (
-        <Button onClick={onScan}>Find leftovers now</Button>
+        <Button onClick={onScan}>
+          {batch ? "Skip this one" : "Find leftovers now"}
+        </Button>
       )}
     </Message>
   )
 }
 
-function Done({
-  app,
-  back,
-  removed,
-  report,
-  onBack,
-  onBackup,
-}: {
-  app: App
-  back: string
-  removed: Item[]
-  report: Report
-  onBack: () => void
+/** What the note in the corner says after a cleanup. */
+function outcome(
+  app: App,
+  scan: Scan,
+  report: Report,
   onBackup: () => void
-}) {
-  const failed = report.failed.length
-  // Neither has one name that could be "cleaned up".
-  const old = app.id === OLD_LEFTOVERS.id || app.id === "several"
-  const title =
-    old && removed.length
+): Omit<Toast, "id"> {
+  const { failed } = report
+  const removed = scan.items.filter((i) => report.removed.includes(i.id))
+  // These have no single name that could be "cleaned up".
+  const many = ["several", "programs", OLD_LEFTOVERS.id].includes(app.id)
+  const title = !removed.length
+    ? "Nothing was removed"
+    : many
       ? `Removed ${plural(removed.length, "item")}`
-      : !removed.length
-        ? "Nothing was removed"
-        : failed
-          ? `${app.name} is partly cleaned up`
-          : `${app.name} is cleaned up`
+      : failed.length
+        ? `${app.name} is partly cleaned up`
+        : `${app.name} is cleaned up`
   const text = [
-    !old && removed.length > 0 && `Removed ${plural(removed.length, "item")}.`,
+    !many && removed.length > 0 && `Removed ${plural(removed.length, "item")}.`,
     report.recycledBytes > 0 &&
       `${formatSize(report.recycledBytes)} is in the Recycle Bin, and comes free when you empty it.`,
     report.deletedBytes > 0 &&
       `${formatSize(report.deletedBytes)} did not fit there and was deleted for good.`,
-    report.backup &&
-      removed.some((i) =>
-        ["regKey", "regValue", "firewall", "service"].includes(i.kind)
-      ) &&
-      "Registry entries were backed up first. Double-click a .reg file in the backup to restore one.",
+    failed.length > 0 &&
+      `${plural(failed.length, "item")} could not be removed:`,
   ].filter(Boolean)
-  return (
-    <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto page-x py-6">
-      <Empty className="flex-none">
-        <EmptyHeader>
-          <EmptyTitle
-            data-screen-title
-            role="heading"
-            aria-level={1}
-            tabIndex={-1}
-            className="outline-none"
-          >
-            {title}
-          </EmptyTitle>
-          <EmptyDescription>{text.join(" ")}</EmptyDescription>
-        </EmptyHeader>
-        <EmptyContent className="flex-row justify-center gap-2">
-          {report.backup && removed.length > 0 && (
-            <Button variant="outline" onClick={onBackup}>
-              Open the backup
-            </Button>
-          )}
-          <Button onClick={onBack}>{back}</Button>
-        </EmptyContent>
-      </Empty>
-      {failed > 0 && (
-        <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">
-            {plural(failed, "item")} could not be removed
-          </h2>
-          <ul className="divide-y rounded-2xl border">
-            {report.failed.map((f, i) => (
-              <li key={i} className="px-3.5 py-2.5">
-                <span className="block text-sm break-all select-text">
-                  {f.path}
-                </span>
-                <span className="block text-xs text-muted-foreground">
-                  {f.error}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </main>
-  )
+  return {
+    title,
+    text: text.join(" "),
+    failed,
+    action:
+      report.backup && removed.length
+        ? { label: "Open the backup", run: onBackup }
+        : undefined,
+  }
 }

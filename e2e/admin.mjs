@@ -21,11 +21,10 @@ await sleep(400)
 await click("Remove", dialog)
 await until("result", `/cleaned up|Nothing was removed/.test(document.body.innerText)`, 120000)
 await shot("admin-done")
-const done = await js(`document.querySelector("main").innerText`)
+const done = await js(`[...document.querySelectorAll("[data-slot=toast]")].map(t => t.innerText).join("\\n")`)
 check(!done.includes("could not be removed"), `no failures\n${done}`)
 
 // Searching for old leftovers has to work with admin rights too. Only looking, nothing gets removed.
-await click("Back to programs")
 await until("list again", `document.querySelectorAll("[data-slot=item]").length > 3`)
 await sleep(400)
 const t = Date.now()

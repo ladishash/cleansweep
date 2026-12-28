@@ -2,7 +2,7 @@
 use crate::apps::{self, UNINSTALL};
 use crate::env::Env;
 use crate::scan::Kind;
-use crate::{orphans, reg, remove, scan, trace};
+use crate::{kept, orphans, reg, remove, scan, trace, usage};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -679,4 +679,139 @@ fn a_picture_gets_its_thumbnail() {
     fs::write(&f, bytes).unwrap();
     assert!(crate::win::thumbnail(&f).is_some_and(|t| t.starts_with("data:image/png;base64,")));
     assert!(crate::win::thumbnail(&pc.file("Pictures\\broken.mp4")).is_none());
+}
+
+#[test]
+fn several_programs_share_one_list_but_keep_their_own_rules() {
+    let pc = FakePc::new("programs");
+    for n in ["Zorbex", "Quuxer"] {
+        pc.file(&format!("Program Files\\{n}\\{n}.exe"));
+        pc.file(&format!("Roaming\\{n}\\settings.ini"));
+        pc.file(&format!("Local\\{n}\\Saves\\slot1.sav"));
+        pc.install(n, n, "Q", &pc.root.join("Program Files").join(n));
+    }
+    // To Zorbex this is only a similar name, but it is the third program's own.
+    pc.file("Roaming\\Zorbex Pro\\settings.ini");
+    pc.file("Program Files\\Zorbex Pro\\pro.exe");
+    pc.install("Pro", "Zorbex Pro", "Q", &pc.root.join("Program Files\\Zorbex Pro"));
+    pc.file("Program Files\\Neighbour\\n.exe");
+    pc.install("Neighbour", "Neighbour", "Q", &pc.root.join("Program Files\\Neighbour"));
+    let all = apps::load(&pc.env);
+    let pick = |names: &[&str]| -> Vec<apps::App> { names.iter().map(|n| all.iter().find(|a| a.name == *n).unwrap().clone()).collect() };
+
+    let two = scan::scan_programs(&pc.env, &pick(&["Zorbex", "Quuxer"]), &all);
+    assert!(!two.items.iter().any(|i| i.sure && i.path.contains("Zorbex Pro")), "a program that stays keeps its things: {:#?}", two.items);
+
+    let picked = pick(&["Zorbex", "Zorbex Pro", "Quuxer"]);
+    let s = scan::scan_programs(&pc.env, &picked, &all);
+    assert!(s.owners.len() == s.items.len() && s.items.iter().enumerate().all(|(n, i)| n == i.id));
+    for (p, owner) in [("Roaming\\Zorbex", 0), ("Roaming\\Zorbex Pro", 1), ("Program Files\\Zorbex Pro", 1), ("Roaming\\Quuxer", 2), ("Uninstall\\Quuxer", 2)] {
+        let i = find(&s, p).unwrap_or_else(|| panic!("{p}: {:#?}", s.items));
+        assert!(i.sure && s.owners[i.id] == owner, "{p}: {i:#?} of {}", s.owners[i.id]);
+    }
+    assert!(s.items.iter().filter(|i| i.saves).count() == 2 && s.items.iter().all(|i| !(i.saves && i.sure)), "saves stay unticked");
+    assert!(!s.items.iter().any(|i| i.path.contains("Neighbour")));
+
+    let ids: Vec<usize> = s.items.iter().filter(|i| i.sure).map(|i| i.id).collect();
+    let r = remove::remove_each(&pc.env, &picked, &s.owners, &all, &remove::find(&s.items, &ids), 0);
+    assert!(r.failed.is_empty() && r.removed.len() == ids.len() && r.deleted_bytes == 0, "{r:#?}");
+    assert!(Path::new(r.backup.as_ref().unwrap()) == pc.env.backups());
+    for n in ["Zorbex", "Quuxer"] {
+        assert!(!pc.root.join("Program Files").join(n).exists() && !pc.env.roaming.join(n).exists());
+        assert!(pc.env.local.join(n).join("Saves\\slot1.sav").exists());
+    }
+    assert!(pc.root.join("Program Files\\Neighbour\\n.exe").exists());
+    assert_eq!(apps::load(&pc.env).len(), 1);
+}
+
+#[test]
+fn epic_games_are_listed_once_and_without_their_add_ons() {
+    let pc = FakePc::new("epic");
+    let game = |file: &str, id: &str, main: &str, name: &str, dir: &str| {
+        pc.file(&format!("Games\\{dir}\\game.exe"));
+        let f = pc.file(&format!("ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests\\{file}.item"));
+        fs::write(&f, serde_json::json!({ "AppName": id, "MainGameAppName": main, "DisplayName": name, "InstallLocation": pc.root.join("Games").join(dir).to_str().unwrap().replace('\\', "/"), "LaunchExecutable": "game.exe", "InstallSize": 5000 }).to_string()).unwrap();
+        f
+    };
+    let note = game("a", "Fern", "Fern", "Zorbex Saga", "ZorbexSaga");
+    game("b", "FernDlc", "Fern", "Zorbex Saga Extra", "ZorbexSaga");
+    game("c", "Moss", "", "Quuxer Racing", "QuuxerRacing");
+    fs::write(pc.env.program_data.join("Epic\\EpicGamesLauncher\\Data\\Manifests\\broken.item"), "{").unwrap();
+    pc.install("Quuxer", "Quuxer Racing", "Q", &pc.root.join("Games\\QuuxerRacing"));
+    let all = apps::load(&pc.env);
+    assert_eq!(all.iter().map(|a| (a.name.as_str(), a.kind)).collect::<Vec<_>>(), [("Quuxer Racing", apps::Kind::Epic), ("Zorbex Saga", apps::Kind::Epic)]);
+    let saga = &all[1];
+    assert!(saga.size == 5000 && !saga.has_uninstaller && apps::uninstall_command(saga).is_none(), "without the launcher there is nothing to open");
+    assert!(apps::is_installed(saga) && !saga.installed.is_empty());
+    reg::create(&pc.sw("Classes\\com.epicgames.launcher\\shell\\open\\command"));
+    let with = apps::load(&pc.env);
+    assert!(apps::uninstall_command(&with[1]).unwrap().1.contains("com.epicgames.launcher://"));
+
+    let s = scan::scan(&pc.env, saga, &all);
+    assert!(find(&s, "a.item").is_some_and(|i| i.sure) && find(&s, "Games\\ZorbexSaga").is_some_and(|i| i.sure) && !s.items.iter().any(|i| i.path.contains("Quuxer")), "{:#?}", s.items);
+    fs::remove_file(note).unwrap();
+    assert!(!apps::is_installed(saga));
+}
+
+#[test]
+fn sizes_and_last_use_are_read() {
+    let pc = FakePc::new("usage");
+    let exe = pc.file("Program Files\\Zorbex\\zorbex.exe");
+    let inner = pc.file("Program Files\\Zorbex\\Quuxer\\quuxer.exe");
+    pc.file("Program Files\\Quiet\\quiet.exe");
+    fs::write(&inner, [0; 700]).unwrap();
+    for (n, d) in [("Zorbex", "Zorbex"), ("Quuxer", "Zorbex\\Quuxer"), ("Quiet", "Quiet")] { pc.install(n, n, "Q", &pc.root.join("Program Files").join(d)) }
+    let count = reg::create(&pc.sw("Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count"));
+    let rot = |p: &Path| p.to_str().unwrap().chars().map(|c| match c { 'a'..='z' => ((c as u8 - b'a' + 13) % 26 + b'a') as char, 'A'..='Z' => ((c as u8 - b'A' + 13) % 26 + b'A') as char, c => c }).collect::<String>();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let note = |p: &Path, secs: u64| {
+        let mut bytes = vec![0u8; 72];
+        bytes[60..68].copy_from_slice(&((secs + 11_644_473_600) * 10_000_000).to_le_bytes());
+        count.set_raw_value(rot(p), &winreg::RegValue { bytes: bytes.into(), vtype: winreg::enums::REG_BINARY }).unwrap();
+    };
+    let load = || { let mut l = apps::load(&pc.env); usage::last_opened(&pc.env, &mut l); l };
+    note(&exe, 1_700_000_000);
+    assert!(load().iter().all(|a| a.used.is_none()), "a history that Windows stopped writing says nothing");
+    note(&inner, now - 86_400);
+    let all = load();
+    let get = |n: &str| all.iter().find(|a| a.name == n).unwrap();
+    assert_eq!((get("Zorbex").used, get("Quuxer").used, get("Quiet").used), (Some(1_700_000_000), Some(now - 86_400), None));
+    // A newer start that only Prefetch knows about.
+    fs::File::options().write(true).open(pc.file("Windows\\Prefetch\\QUIET.EXE-1A2B3C4D.pf")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_760_000_000)).unwrap();
+    assert_eq!(load().iter().find(|a| a.name == "Quiet").unwrap().used, Some(1_760_000_000));
+    assert_eq!(usage::real_size(&pc.env, get("Quuxer"), &all), Some(700));
+    assert_eq!(usage::real_size(&pc.env, get("Zorbex"), &all), None, "it holds another program, so its folder says too little");
+    assert_eq!(usage::real_size(&pc.env, get("Quiet"), &all), Some(1));
+}
+
+#[test]
+fn hidden_old_leftovers_are_remembered() {
+    let pc = FakePc::new("kept");
+    for p in ["Local\\Vanished Game\\a.dat", "Local\\Forgotten Tool\\a.dat"] {
+        fs::File::options().write(true).open(pc.file(p)).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 86_400)).unwrap();
+    }
+    let s = orphans::scan(&pc.env, &[]);
+    let game = find(&s, "Vanished Game").unwrap();
+    assert!(kept::among(&pc.env, &s.items).is_empty());
+    kept::set(&pc.env, game, true).unwrap();
+    let again = orphans::scan(&pc.env, &[]);
+    assert_eq!(kept::among(&pc.env, &again.items), [find(&again, "Vanished Game").unwrap().id]);
+    kept::set(&pc.env, game, false).unwrap();
+    assert!(kept::among(&pc.env, &again.items).is_empty());
+}
+
+/// Look-only: sizes, dates and last use of the programs on this PC.
+#[test]
+#[ignore]
+fn real_usage_dry_run() {
+    let env = Env::real();
+    let t = std::time::Instant::now();
+    let mut all = apps::load(&env);
+    usage::last_opened(&env, &mut all);
+    println!("list in {} ms", t.elapsed().as_millis());
+    let t = std::time::Instant::now();
+    for a in all.iter().filter(|a| !a.hidden) {
+        println!("{:?} | {} | installed {} | opened {} | said {} MB, folder {:?} MB", a.kind, a.name, a.installed, a.used.map(usage::day).unwrap_or_default(), a.size >> 20, usage::real_size(&env, a, &all).map(|n| n >> 20));
+    }
+    println!("sizes in {} ms", t.elapsed().as_millis());
 }

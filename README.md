@@ -32,6 +32,16 @@ CleanSweep can then clear the rest, including the dead entry in the list.
 Steam games and Microsoft Store apps are in the list too. Windows deletes a Store app's data along with the app, and
 you can't get that data back. CleanSweep warns you before you confirm.
 
+To remove several programs, tick their boxes and click Uninstall selected. Their uninstallers open one after another, and
+at the end you get one list of what they left behind, sorted by program. A program you skip or cancel is left alone.
+
+The sizes are those of the folders where CleanSweep can tell, because many installers write down a wrong size or none.
+Last opened puts the programs you haven't opened for the longest time first. Windows doesn't know this for every program,
+so those come last.
+
+Games from the Epic Games Launcher are listed too. CleanSweep opens the launcher, you uninstall the game in its Library,
+and the search for leftovers starts when it's gone. I haven't tried this with a real Epic game.
+
 ## Start from a folder
 
 If you have a folder and don't know what it belongs to, click Remove a folder. CleanSweep looks at the names and file
@@ -70,7 +80,7 @@ right away, and CleanSweep reads it again in the background.
 ## Find old leftovers
 
 Old leftovers searches for folders and registry entries of programs you removed long ago. It guesses from the names, so
-it can be wrong, and nothing is ticked for you.
+it can be wrong, and nothing is ticked for you. Right-click something you want to keep to hide it from later searches.
 
 ## Before you delete something
 

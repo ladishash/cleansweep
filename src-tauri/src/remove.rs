@@ -148,6 +148,23 @@ pub fn remove(env: &Env, app: &App, all: &[App], items: &[&Item], owner: isize) 
     report
 }
 
+/// Removes items of several programs, each under the rules for its own program.
+pub fn remove_each(env: &Env, apps: &[App], owners: &[usize], all: &[App], items: &[&Item], owner: isize) -> Report {
+    let mut out = Report::default();
+    for (n, app) in apps.iter().enumerate() {
+        let mine: Vec<&Item> = items.iter().copied().filter(|i| owners.get(i.id) == Some(&n)).collect();
+        if mine.is_empty() { continue }
+        let r = remove(env, app, all, &mine, owner);
+        out.removed.extend(r.removed);
+        out.failed.extend(r.failed);
+        out.recycled_bytes += r.recycled_bytes;
+        out.deleted_bytes += r.deleted_bytes;
+        // One backup folder per program, so with more than one the folder around them.
+        out.backup = match (out.backup, r.backup) { (Some(_), Some(_)) => Some(env.backups().to_string_lossy().into_owned()), (a, b) => a.or(b) };
+    }
+    out
+}
+
 enum Done { Recycled, Deleted, Other }
 
 /// All firewall rules in one go, because starting PowerShell takes a while.

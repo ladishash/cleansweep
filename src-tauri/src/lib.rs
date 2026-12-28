@@ -3,7 +3,9 @@ mod apps;
 mod deep;
 mod diskmap;
 mod env;
+mod epic;
 mod guard;
+mod kept;
 #[allow(dead_code)]
 mod mft;
 mod names;
@@ -14,6 +16,7 @@ mod scan;
 mod store;
 mod trace;
 mod update;
+mod usage;
 mod win;
 #[cfg(test)]
 mod tests;
@@ -74,7 +77,8 @@ impl Loaded {
 struct Running { open: Arc<AtomicBool>, error: Arc<Mutex<Option<String>>> }
 
 #[derive(Clone)]
-struct Current { token: u64, app: App, items: Vec<scan::Item> }
+/// `apps`, `owners`: only for several programs at once.
+struct Current { token: u64, app: App, items: Vec<scan::Item>, apps: Vec<App>, owners: Vec<usize> }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -104,7 +108,9 @@ fn find(state: &Shared, id: &str) -> Res<App> {
 
 #[tauri::command(async)]
 fn list_apps(state: State<Shared>) -> Vec<App> {
-    let list = apps::load(&Env::real());
+    let env = Env::real();
+    let mut list = apps::load(&env);
+    usage::last_opened(&env, &mut list);
     let mut apps = lock(&state.apps);
     // Picked folders aren't in the shown list, but their screens may still be open.
     let (picked, before): (Vec<App>, Vec<App>) = apps.drain(..).partition(|a| a.kind == Kind::Folder);
@@ -276,8 +282,42 @@ fn scan_leftovers(window: WebviewWindow, state: State<Shared>, id: String, folde
         }
     };
     result.token = token;
-    keep(&state, &window, Current { token, app, items: result.items.clone() });
+    keep(&state, &window, Current { token, app, items: result.items.clone(), apps: vec![], owners: vec![] });
     Ok(result)
+}
+
+/// The leftovers of several programs in one list.
+#[tauri::command(async)]
+fn scan_programs(window: WebviewWindow, state: State<Shared>, ids: Vec<String>) -> Res<scan::Scan> {
+    let token = state.scans.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut picked = ids.iter().map(|id| find(&state, id)).collect::<Res<Vec<_>>>()?;
+    for a in &mut picked { if a.facts.exes.is_empty() { a.facts = a.dir.as_deref().map(apps::read_facts).unwrap_or_default() } }
+    let env = Env::real();
+    // Someone cancelled its uninstaller, so its files are still needed.
+    let (stay, go): (Vec<_>, Vec<_>) = picked.iter().cloned().enumerate().partition(|(_, a)| a.has_uninstaller && apps::is_installed(a));
+    let (at, go): (Vec<usize>, Vec<App>) = go.into_iter().unzip();
+    let mut result = scan::scan_programs(&env, &go, &apps::load(&env));
+    // Numbers of the programs as the window sent them.
+    for o in &mut result.owners { *o = at[*o] }
+    for (_, a) in stay { result.notes.push(format!("Left {} alone because it is still installed.", a.name)) }
+    result.token = token;
+    let app = App { id: "programs".into(), name: format!("{} programs", picked.len()), kind: Kind::Folder, ..Default::default() };
+    keep(&state, &window, Current { token, app, items: result.items.clone(), apps: picked, owners: result.owners.clone() });
+    Ok(result)
+}
+
+/// Real sizes of these programs' folders, for the ones where that can be told. Takes a few seconds.
+#[tauri::command(async)]
+fn app_sizes(state: State<Shared>, ids: Vec<String>) -> HashMap<String, u64> {
+    let (env, all) = (Env::real(), lock(&state.apps).clone());
+    all.iter().filter(|a| ids.contains(&a.id)).filter_map(|a| Some((a.id.clone(), usage::real_size(&env, a, &all)?))).collect()
+}
+
+/// Hides one of the old leftovers from later searches, or shows it again.
+#[tauri::command(async)]
+fn keep_item(window: WebviewWindow, state: State<Shared>, scan: u64, id: usize, on: bool) -> Res<()> {
+    let cur = current(&state, &window, scan)?;
+    kept::set(&Env::real(), cur.items.iter().find(|i| i.id == id).ok_or("That item is gone.")?, on)
 }
 
 const ORPHANS: &str = "orphans";
@@ -289,8 +329,9 @@ fn scan_orphans(window: WebviewWindow, state: State<Shared>) -> scan::Scan {
     let env = Env::real();
     let mut result = orphans::scan(&env, &apps::load(&env));
     result.token = token;
+    result.kept = kept::among(&env, &result.items);
     let app = App { id: ORPHANS.into(), name: "Old leftovers".into(), kind: Kind::Folder, ..Default::default() };
-    keep(&state, &window, Current { token, app, items: result.items.clone() });
+    keep(&state, &window, Current { token, app, items: result.items.clone(), apps: vec![], owners: vec![] });
     result
 }
 
@@ -316,7 +357,8 @@ fn remove_items(window: WebviewWindow, state: State<Shared>, scan: u64, ids: Vec
     remove::stop_services(&items);
     close_first(remove::running(&items))?;
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-    let mut report = remove::remove(&env, &cur.app, &apps::load(&env), &items, owner);
+    let all = apps::load(&env);
+    let mut report = if cur.apps.is_empty() { remove::remove(&env, &cur.app, &all, &items, owner) } else { remove::remove_each(&env, &cur.apps, &cur.owners, &all, &items, owner) };
     let gone: Vec<&Path> = items.iter().filter(|i| matches!(i.kind, scan::Kind::Folder | scan::Kind::File) && report.removed.contains(&i.id))
         .flat_map(|i| match &i.parts { Some(p) => p.iter().map(PathBuf::as_path).collect(), None => vec![Path::new(&i.path)] }).collect();
     for Loaded { map, .. } in lock(&state.maps).iter_mut() { map.forget(&gone) }
@@ -477,7 +519,7 @@ fn scan_picked(window: WebviewWindow, state: State<Shared>, token: u64, ids: Vec
     let mut result = trace::several(&env, &paths, &apps::load(&env));
     result.token = token;
     let app = App { id: "several".into(), name: format!("{} items", paths.len()), kind: Kind::Folder, ..Default::default() };
-    keep(&state, &window, Current { token, app, items: result.items.clone() });
+    keep(&state, &window, Current { token, app, items: result.items.clone(), apps: vec![], owners: vec![] });
     Ok(result)
 }
 
@@ -544,7 +586,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![
-            list_apps, show_app, app_icon, pick_folder, trace_folder, store_data, show_store_data, start_uninstall, uninstall_status, scan_leftovers, scan_orphans, remove_items, show_item, open_backup,
+            list_apps, show_app, app_icon, pick_folder, trace_folder, store_data, show_store_data, start_uninstall, uninstall_status, scan_leftovers, scan_programs, app_sizes, keep_item, scan_orphans, remove_items, show_item, open_backup,
             open_disk, show_in_map, take_goto, map_locate, drives, map_ahead, map_scan, map_progress, map_cancel, map_view, map_find, map_chart, map_trace, scan_picked, map_show, map_thumb, map_open, check_update, install_update
         ])
         .setup(|app| {

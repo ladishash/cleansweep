@@ -40,6 +40,10 @@ pub struct Scan {
     pub items: Vec<Item>,
     pub notes: Vec<String>,
     pub still_installed: bool,
+    /// Only for several programs at once: which of them each item belongs to.
+    pub owners: Vec<usize>,
+    /// Only for old leftovers: items the user chose not to see again.
+    pub kept: Vec<usize>,
 }
 
 const SAVE_DIRS: &[&str] = &["save", "saves", "savegame", "savegames", "savedgame", "savedgames", "savedata", "saveddata", "savefiles", "saveslots"];
@@ -203,11 +207,11 @@ fn scanner<'a>(env: &'a Env, app: &'a App, all: &[App], apart: Vec<String>) -> S
         name: &app.name, publisher: &app.publisher,
         // A guessed folder proves nothing about the name.
         dir_leaf: leaf.as_deref().filter(|_| !app.dir_is_guess && app.dir.as_deref().is_some_and(|d| owns(app, d))),
-        key_name, products: &app.facts.products, exe_stems: &app.facts.exes, weak_names: &app.facts.projects, other_names: &other_names, other_makers: &other_makers, is_game: matches!(app.kind, AppKind::Steam | AppKind::Folder),
+        key_name, products: &app.facts.products, exe_stems: &app.facts.exes, weak_names: &app.facts.projects, other_names: &other_names, other_makers: &other_makers, is_game: matches!(app.kind, AppKind::Steam | AppKind::Epic | AppKind::Folder),
     });
     let guard = guard_for(env, app, all);
     let dir_ok = app.dir.as_deref().filter(|d| guard.check(d).is_ok() && owns(app, d));
-    let trust_names = match app.kind { AppKind::Desktop | AppKind::Steam => true, AppKind::Folder => !app.facts.exes.is_empty() && !related(app, all), AppKind::Store => false };
+    let trust_names = match app.kind { AppKind::Desktop | AppKind::Steam | AppKind::Epic => true, AppKind::Folder => !app.facts.exes.is_empty() && !related(app, all), AppKind::Store => false };
     Scanner { env, app, trust_names, apart, dir: dir_ok.and_then(guard::key), terms, guard, out: Scan { still_installed: apps::is_installed(app), ..Default::default() } }
 }
 
@@ -217,6 +221,7 @@ fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
     let mut s = scanner(env, app, all, apart);
     s.install_dir();
     s.steam();
+    s.epic();
     s.package();
     s.folders();
     s.crash_dumps();
@@ -238,7 +243,7 @@ fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
 }
 
 /// Is the registered folder really this program's? Some register the folder their folder is in, such as "D:\\Games".
-fn owns(app: &App, dir: &Path) -> bool {
+pub fn owns(app: &App, dir: &Path) -> bool {
     if app.kind != AppKind::Desktop { return true }
     let name = names::norm(&names::clean(&app.name));
     let vendor = names::vendor_word(&app.publisher);
@@ -324,6 +329,12 @@ impl Scanner<'_> {
         self.path(&steam.join(format!("config\\stplug-in\\{id}.lua")), false, false, "Steam plug-in file for this game, may be needed to reinstall it", None);
     }
 
+    /// The launcher deletes this file itself. It is only left when the launcher went first.
+    fn epic(&mut self) {
+        if self.app.kind != AppKind::Epic { return }
+        if let Some(f) = self.app.manifest.clone() { self.path(&f, true, false, "Epic's note that this game is installed", None) }
+    }
+
     /// What Windows keeps for a Store app. Normally it goes along with the app.
     fn package(&mut self) {
         let Some(f) = self.app.family.clone() else { return };
@@ -337,7 +348,7 @@ impl Scanner<'_> {
 
     fn folders(&mut self) {
         let e = self.env;
-        let game = matches!(self.app.kind, AppKind::Steam | AppKind::Folder);
+        let game = matches!(self.app.kind, AppKind::Steam | AppKind::Epic | AppKind::Folder);
         // (folder, may hold personal files, look one level deeper)
         let mut roots: Vec<(PathBuf, bool, bool)> = vec![
             (e.local.clone(), false, true), (e.local.join("Programs"), false, true), (e.roaming.clone(), false, true),
@@ -557,6 +568,27 @@ pub fn scan_both(env: &Env, app: &App, folder: &App, all: &[App]) -> Scan {
     let b = scan_beside(env, folder, all, &a.items);
     merge(&mut a, b, folder);
     a
+}
+
+/// The leftovers of several programs in one list. `owners` tells which program each item belongs to.
+/// Each program is scanned under its own rules, so nothing is ticked here that wouldn't be when it's scanned alone.
+pub fn scan_programs(env: &Env, apps: &[App], all: &[App]) -> Scan {
+    let found: Vec<Scan> = crate::diskmap::POOL.install(|| apps.par_iter().map(|a| scan(env, a, all)).collect());
+    let place = |i: &Item| matches!(i.kind, Kind::Folder | Kind::File).then(|| guard::key(Path::new(&i.path))).flatten();
+    let mut out = Scan::default();
+    for (n, (app, mut b)) in apps.iter().zip(found).enumerate() {
+        // Something listed before lies in one of these folders, so that folder has to leave it out.
+        let mine: Vec<String> = b.items.iter().filter_map(place).collect();
+        if out.items.iter().filter_map(place).any(|k| mine.iter().any(|m| *m != k && guard::within(&k, m))) { b = scan_beside(env, app, all, &out.items) }
+        // A maybe of an earlier program that clearly is this one's.
+        for i in b.items.iter().filter(|i| i.sure) {
+            let same = out.items.iter().position(|o| !o.sure && !o.saves && o.kind == i.kind && o.path.eq_ignore_ascii_case(&i.path) && o.value == i.value);
+            if let Some(at) = same { (out.items[at], out.owners[at]) = (i.clone(), n) }
+        }
+        merge(&mut out, b, app);
+        out.owners.resize(out.items.len(), n);
+    }
+    out
 }
 
 /// What goes together with several picked files and folders. They are looked at side by side, which saves most of the time.

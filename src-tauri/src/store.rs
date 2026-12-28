@@ -34,6 +34,7 @@ fn describe(p: &Package) -> Result<Option<App>> {
         name: shown,
         publisher: p.PublisherDisplayName().map(|s| s.to_string()).unwrap_or_default(),
         version: format!("{}.{}.{}.{}", v.Major, v.Minor, v.Build, v.Revision),
+        installed: p.InstalledDate().ok().and_then(|d| crate::usage::from_filetime(d.UniversalTime.max(0) as u64)).map(crate::usage::day).unwrap_or_default(),
         kind: Kind::Store,
         has_uninstaller: true,
         family: Some(family),
@@ -46,6 +47,12 @@ pub fn load() -> Vec<App> {
         Ok(PackageManager::new()?.FindPackagesByUserSecurityId(&HSTRING::new())?.into_iter().filter_map(|p| describe(&p).ok().flatten()).collect())
     };
     all().unwrap_or_default()
+}
+
+/// Where Windows put the app itself.
+pub fn folder(family: &str) -> Option<std::path::PathBuf> {
+    let p = package(family).ok()?;
+    p.EffectivePath().or_else(|_| p.InstalledPath()).ok().map(|s| s.to_string()).filter(|s| !s.is_empty()).map(Into::into)
 }
 
 /// Removes the app for this user. Windows deletes its data folder along with it.

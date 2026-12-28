@@ -25,6 +25,11 @@ const app = (
   dir: `C:\\Program Files\\${name}`,
   size: mb * 1024 ** 2,
   installed,
+  // Some are left unknown, as on a real PC.
+  used:
+    name.length % 4 === 0
+      ? null
+      : Math.floor(Date.now() / 1000) - ((name.length * 37) % 400) * 86400,
   kind,
   hasUninstaller: name !== "Old Tool",
   place: name === "Moss Kingdom" ? "gone" : "here",
@@ -44,6 +49,7 @@ const MADE_UP: [
   ["Copper Mail", "Fernwood Software", 228],
   ["Deep Orchard", "", 18400, "steam"],
   ["Dune Racer 2", "", 46300, "steam"],
+  ["Ember Isles", "", 21400, "epic"],
   ["Echo Recorder", "Quiet Harbor", 96],
   ["Fjord Browser", "Northlight", 612],
   ["Glasswing CAD", "Meridian Tools", 3420],
@@ -80,7 +86,9 @@ const apps: App[] = [
     app(
       name,
       publisher,
-      kind === "steam" ? "" : `${1 + (i % 5)}.${(i * 7) % 10}.${(i * 3) % 6}`,
+      kind === "steam" || kind === "epic"
+        ? ""
+        : `${1 + (i % 5)}.${(i * 7) % 10}.${(i * 3) % 6}`,
       mb,
       `2026${String((i % 11) + 1).padStart(2, "0")}14`,
       kind
@@ -455,6 +463,8 @@ export async function mock(
         ],
         notes: [],
         stillInstalled: false,
+        owners: [],
+        kept: [],
       } satisfies Scan
     case "start_uninstall":
       polls = 0
@@ -471,7 +481,27 @@ export async function mock(
         items: items.slice(0, 4),
         notes: ["Left F:\\Steam alone because it also holds Dune Racer 2."],
         stillInstalled: false,
+        owners: [],
+        kept: [],
       } satisfies Scan
+    case "scan_programs": {
+      await wait(700)
+      const ids = args?.ids as string[]
+      const owners = items.map((i) => i.id % Math.min(ids.length, 2))
+      return {
+        token: 3,
+        items,
+        notes: [],
+        stillInstalled: false,
+        owners,
+        kept: [],
+      } satisfies Scan
+    }
+    case "app_sizes":
+      await wait(1200)
+      return { "Harvest Calendar": 71e6, "Lagoon Photos": 412e6 }
+    case "keep_item":
+      return
     case "scan_leftovers":
       await wait(700)
       return {
@@ -479,6 +509,8 @@ export async function mock(
         items: args?.id === "Basil Modeler" ? [] : items,
         notes: [],
         stillInstalled: args?.id === "Old Tool",
+        owners: [],
+        kept: [],
       } satisfies Scan
     case "remove_items": {
       await wait(900)

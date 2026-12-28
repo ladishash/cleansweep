@@ -11,7 +11,9 @@ export type App = {
   place: "unknown" | "here" | "gone" | "away"
   size: number
   installed: string
-  kind: "desktop" | "steam" | "store" | "folder"
+  /** When it was last opened, in seconds since 1970. Null when Windows doesn't know. */
+  used: number | null
+  kind: "desktop" | "steam" | "epic" | "store" | "folder"
   hasUninstaller: boolean
   /** Only for a picked folder: how many programs lie in it, when it is a collection. */
   programsInside: number
@@ -52,6 +54,10 @@ export type Scan = {
   items: Item[]
   notes: string[]
   stillInstalled: boolean
+  /** Only for several programs at once: which of them each item belongs to. */
+  owners: number[]
+  /** Only for old leftovers: ids the user chose not to see again. */
+  kept: number[]
 }
 
 export type Report = {
@@ -164,6 +170,14 @@ export const api = {
   /** `folder`: a picked folder that goes together with the program. */
   scan: (id: string, folder?: string) =>
     call<Scan>("scan_leftovers", { id, folder: folder ?? null }),
+  /** The leftovers of several programs in one list. */
+  scanPrograms: (ids: string[]) => call<Scan>("scan_programs", { ids }),
+  /** Real sizes, for the programs where the folder tells. */
+  appSizes: (ids: string[]) =>
+    call<Record<string, number>>("app_sizes", { ids }),
+  /** Hides one of the old leftovers from later searches, or shows it again. */
+  keepItem: (scan: number, id: number, on: boolean) =>
+    call<void>("keep_item", { scan, id, on }),
   remove: (scan: number, ids: number[]) =>
     call<Report>("remove_items", { scan, ids }),
   showItem: (scan: number, id: number) => call<void>("show_item", { scan, id }),
@@ -224,6 +238,16 @@ export function formatSize(bytes: number) {
   )
   const n = bytes / 1024 ** i
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`
+}
+
+/** "3 months ago", from seconds since 1970. */
+export function ago(seconds: number) {
+  const days = Math.floor((Date.now() / 1000 - seconds) / 86400)
+  if (days < 1) return "today"
+  if (days < 2) return "yesterday"
+  if (days < 60) return `${days} days ago`
+  if (days < 730) return `${Math.floor(days / 30)} months ago`
+  return `${Math.floor(days / 365)} years ago`
 }
 
 export function plural(n: number, one: string, many = `${one}s`) {
