@@ -37,6 +37,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
+import { useLatest } from "@/hooks/use-latest"
 import {
   errorText,
   formatSize,
@@ -45,6 +46,7 @@ import {
   type Item,
   type Scan,
 } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
 const GROUPS: { title: string; hint?: string; has: (i: Item) => boolean }[] = [
   { title: "Files and folders", has: (i) => isFile(i) && !i.saves },
@@ -115,6 +117,68 @@ function label(i: Item) {
   return i.path
 }
 
+type Actions = {
+  set: (ids: number[], on: boolean) => void
+  show: (id: number) => void
+}
+
+/** One thing that was found. Drawn again only when something about it changes. */
+const Found = React.memo(function Found({
+  item: i,
+  picked,
+  hidden,
+  unsure,
+  removing,
+  act,
+}: {
+  item: Item
+  picked: boolean
+  hidden: boolean
+  unsure: boolean
+  removing: boolean
+  act: React.RefObject<Actions>
+}) {
+  return (
+    <li
+      data-row={i.id}
+      className={cn(
+        "flex items-center gap-3 rounded-sm px-3.5 py-2 lazy-row",
+        picked ? "inverse" : "bg-card"
+      )}
+    >
+      <Checkbox
+        id={`item-${i.id}`}
+        disabled={removing}
+        checked={picked}
+        onCheckedChange={(on) => act.current.set([i.id], on)}
+      />
+      <label htmlFor={`item-${i.id}`} className="min-w-0 flex-1">
+        <span className="block text-sm break-all select-text">{label(i)}</span>
+        <span className="block text-[0.8125rem] text-muted-foreground">
+          {i.reason}
+        </span>
+      </label>
+      {hidden && <Badge variant="outline">Hidden</Badge>}
+      {unsure && <Badge variant="outline">Check first</Badge>}
+      <span className="shrink-0 text-sm font-semibold whitespace-nowrap">
+        {formatSize(i.size)}
+      </span>
+      {isFile(i) && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          aria-label={`Show ${i.path} in Explorer`}
+          title="Show in Explorer"
+          onClick={() => act.current.show(i.id)}
+        >
+          <FolderSearchIcon />
+        </Button>
+      )}
+    </li>
+  )
+})
+
 export function Leftovers({
   app,
   folder,
@@ -143,7 +207,7 @@ export function Leftovers({
   onRemove: (ids: number[]) => void
   onRescan: () => void
   onShow: (id: number) => void
-  /** Shows a folder on the disk map. Only in the main window. */
+  /** Shows a folder on the disk map. Not for what was found on that map. */
   onLocate?: (path: string) => void
   /** Hides one of the old leftovers from now on, or shows it again. */
   onKeep: (id: number, on: boolean) => Promise<void>
@@ -190,8 +254,8 @@ export function Leftovers({
   const [unfolded, setUnfolded] = React.useState<string[]>([])
 
   const set = (ids: number[], on: boolean) => {
-    for (const i of scan.items)
-      if (ids.includes(i.id)) choices.set(itemKey(i), on)
+    const those = new Set(ids)
+    for (const i of scan.items) if (those.has(i.id)) choices.set(itemKey(i), on)
     setPicked((old) => {
       const next = new Set(old)
       for (const id of ids) {
@@ -201,6 +265,8 @@ export function Leftovers({
       return next
     })
   }
+
+  const act = useLatest<Actions>({ set, show: onShow })
 
   const chosen = scan.items.filter((i) => picked.has(i.id))
   const files = chosen.filter(isFile)
@@ -223,7 +289,7 @@ export function Leftovers({
 
   return (
     <>
-      <header className="flex items-start gap-3 page-x pt-6 pb-4">
+      <header className="flex items-start gap-3 page-x pt-4 pb-4">
         <Button
           variant="ghost"
           size="icon"
@@ -238,7 +304,7 @@ export function Leftovers({
           <h1
             data-screen-title
             tabIndex={-1}
-            className="truncate font-heading text-xl font-medium outline-none"
+            className="truncate font-heading text-2xl font-bold outline-none"
             title={app.name}
           >
             {old
@@ -405,59 +471,27 @@ export function Leftovers({
                           )
                         }
                       />
-                      <Title className="text-sm font-medium">{g.title}</Title>
+                      <Title className="font-heading text-sm font-semibold">
+                        {g.title}
+                      </Title>
                       <span className="text-sm text-muted-foreground">
                         {g.hint}
                       </span>
                     </label>
-                    <ul className="divide-y rounded-2xl border">
+                    <ul className="flex flex-col gap-1">
                       {shown.map((i) => (
-                        <li
+                        <Found
                           key={i.id}
-                          data-row={i.id}
-                          className="flex items-center gap-3 px-3.5 py-2.5"
-                        >
-                          <Checkbox
-                            id={`item-${i.id}`}
-                            disabled={removing}
-                            checked={picked.has(i.id)}
-                            onCheckedChange={(c) => set([i.id], c)}
-                          />
-                          <label
-                            htmlFor={`item-${i.id}`}
-                            className="min-w-0 flex-1"
-                          >
-                            <span className="block text-sm break-all select-text">
-                              {label(i)}
-                            </span>
-                            <span className="block text-xs text-muted-foreground">
-                              {i.reason}
-                            </span>
-                          </label>
-                          {kept.has(i.id) && (
-                            <Badge variant="outline">Hidden</Badge>
-                          )}
-                          {!i.sure && !i.saves && !old && (
-                            <Badge variant="outline">Check first</Badge>
-                          )}
-                          <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
-                            {formatSize(i.size)}
-                          </span>
-                          {isFile(i) && (
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`Show ${i.path} in Explorer`}
-                              title="Show in Explorer"
-                              onClick={() => onShow(i.id)}
-                            >
-                              <FolderSearchIcon />
-                            </Button>
-                          )}
-                        </li>
+                          item={i}
+                          picked={picked.has(i.id)}
+                          hidden={kept.has(i.id)}
+                          unsure={!i.sure && !i.saves && !old}
+                          removing={removing}
+                          act={act}
+                        />
                       ))}
                       {folded && (
-                        <li className="px-3.5 py-2">
+                        <li className="py-1">
                           <Button
                             variant="ghost"
                             size="sm"
@@ -484,8 +518,8 @@ export function Leftovers({
         </RowMenu>
       </main>
       {items.length > 0 && (
-        <footer className="flex items-center justify-between gap-4 border-t page-x py-4">
-          <p className="text-sm text-muted-foreground">
+        <footer className="flex items-center justify-between gap-4 border-t page-x py-3">
+          <p className="text-sm">
             {chosen.length
               ? `${plural(chosen.length, "item")} selected${size && `, ${size}`}`
               : "Nothing selected"}

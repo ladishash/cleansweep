@@ -1,9 +1,10 @@
 //! Reading folders fast, and the map of where a drive's space goes.
 //! The method (batched listings on a few low-priority threads, children as one run of ids) follows
 //! rustyfiles by Özer Güzel, MIT License, see THIRD_PARTY.md.
+use crate::journal;
 use crate::mft;
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -12,7 +13,7 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::core::HSTRING;
 
-pub struct Entry { pub name: String, pub dir: bool, /** Leads somewhere else. Files of OneDrive and compressed files don't count as links. */ pub link: bool, pub size: u64, /** Seconds since 1601. */ pub modified: u64 }
+pub struct Entry { pub name: String, pub dir: bool, /** Leads somewhere else. Files of OneDrive and compressed files don't count as links. */ pub link: bool, pub size: u64, /** Seconds since 1601. */ pub modified: u64, /** Only online, such as in OneDrive. */ pub cloud: bool }
 
 struct Search(HANDLE);
 impl Drop for Search {
@@ -37,6 +38,7 @@ pub fn list(dir: &Path, mut each: impl FnMut(Entry)) -> bool {
                     name, dir: a & FILE_ATTRIBUTE_DIRECTORY.0 != 0, link: a & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && d.dwReserved0 & 0x2000_0000 != 0,
                     size: ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64,
                     modified: (((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64) / 10_000_000,
+                    cloud: a & (FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0) != 0,
                 });
             }
             if FindNextFileW(h.0, &mut d).is_err() { return true }
@@ -68,7 +70,8 @@ impl Pipe for (u64, u64) {}
 #[derive(Default)]
 pub struct Progress { pub files: AtomicU64, pub bytes: AtomicU64, pub cancel: AtomicBool }
 
-struct Node { name: Box<str>, parent: u32, size: u64, /** Room it takes on the disk. */ disk: u64, files: u32, folders: u32, first: u32, count: u32, /** Place of its file type in `types`. */ kind: u8, dir: bool, gone: bool, /** What is special about it, see below. */ note: u8 }
+#[derive(Clone)]
+struct Node { name: Box<str>, parent: u32, size: u64, /** Room it takes on the disk. */ disk: u64, /** The same without what lies in it. */ own: u64, files: u32, folders: u32, first: u32, count: u32, /** Place of its file type in `types`. */ kind: u8, dir: bool, gone: bool, /** What is special about it, see below. */ note: u8, /** Last changed, in minutes since 1601. */ modified: u32 }
 
 /// Another name of a file that is already counted elsewhere.
 const AGAIN: u8 = 1;
@@ -79,12 +82,13 @@ const FIXED: u8 = 2;
 const OTHER: u8 = 255;
 
 /// Entry 0 is the drive. The children of a folder are one run of ids, all bigger than its own.
-pub struct Map { root: PathBuf, nodes: Vec<Node>, types: Vec<FileType>, pub unreadable: u32 }
+#[derive(Clone)]
+pub struct Map { root: PathBuf, nodes: Vec<Node>, types: Vec<FileType>, pub unreadable: u32, /** Up to where it holds everything from Windows' log of changes. */ log: journal::Mark }
 
 #[derive(Clone, Serialize)]
 pub struct FileType { pub name: String, pub size: u64, pub disk: u64, pub files: u32 }
 
-struct Raw { name: Box<str>, dir: bool, size: u64, disk: u64, note: u8 }
+struct Raw { name: Box<str>, dir: bool, size: u64, disk: u64, note: u8, modified: u32 }
 
 struct Listing { base: u32, parent: u32, entries: Vec<Raw> }
 
@@ -96,7 +100,7 @@ fn walk<'s>(s: &rayon::Scope<'s>, w: &'s Walk<'s>, dir: PathBuf, id: u32) {
     if !list(&dir, |e| if !e.link {
         let size = if e.dir { 0 } else { e.size };
         bytes += size;
-        entries.push(Raw { name: e.name.into_boxed_str(), dir: e.dir, size, disk: size.next_multiple_of(w.cluster), note: 0 });
+        entries.push(Raw { name: e.name.into_boxed_str(), dir: e.dir, size, disk: size.next_multiple_of(w.cluster), note: 0, modified: (e.modified / 60) as u32 });
     }) {
         w.unreadable.fetch_add(1, Ordering::Relaxed);
     }
@@ -155,6 +159,51 @@ fn squarify(weights: &[f64], [mut x, mut y, mut w, mut h]: Rect) -> Vec<Rect> {
     out
 }
 
+/// What a search is narrowed to, besides the name.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Filter {
+    /// Place in the list of file types.
+    pub kind: Option<u8>,
+    pub min: u64,
+    pub max: Option<u64>,
+    /// Not changed for this many days.
+    pub older: Option<u32>,
+    pub newer: Option<u32>,
+    /// Only what lies in this one.
+    pub folder: Option<u32>,
+}
+
+/// The words of a search, ready to be compared with a million names.
+struct Wanted { words: Vec<String>, ending: Option<String> }
+
+impl Wanted {
+    fn new(text: &str) -> Wanted {
+        let (mut words, mut ending) = (Vec::new(), None);
+        for w in text.trim().to_lowercase().split_whitespace() {
+            match w.strip_prefix('*') {
+                Some("" | ".*") => {}
+                Some(e) if e.starts_with('.') && !e.contains('*') => ending = Some(e.to_string()),
+                _ => words.push(w.to_string()),
+            }
+        }
+        Wanted { words, ending }
+    }
+
+    fn empty(&self) -> bool { self.words.is_empty() && self.ending.is_none() }
+
+    fn fits(&self, name: &str, dir: bool) -> bool {
+        self.ending.as_ref().is_none_or(|e| !dir && name.len() >= e.len() && has(name.get(name.len() - e.len()..).unwrap_or(""), e)) && self.words.iter().all(|w| has(name, w))
+    }
+}
+
+/// Is `word` (lower case) in this name? Plain letters are compared in place, which saves making a copy of every name.
+fn has(name: &str, word: &str) -> bool {
+    if !word.is_ascii() { return name.to_lowercase().contains(word) }
+    let (n, w) = (name.as_bytes(), word.as_bytes());
+    n.len() >= w.len() && !w.is_empty() && n.windows(w.len()).any(|p| p[0].eq_ignore_ascii_case(&w[0]) && p.eq_ignore_ascii_case(w))
+}
+
 #[derive(Serialize)]
 pub struct View {
     pub id: u32,
@@ -175,17 +224,72 @@ impl Map {
     /// None when cancelled.
     pub fn build(root: &Path, progress: &Progress) -> Option<Map> {
         if let Some(m) = Map::read_table(root, progress) { return Some(m) }
+        let log = journal::mark(root).unwrap_or_default();
         let w = Walk { cluster: cluster(root), next: AtomicU32::new(1), unreadable: AtomicU32::new(0), done: Mutex::new(Vec::new()), progress };
         POOL.scope(|s| walk(s, &w, root.to_path_buf(), 0));
         if progress.cancel.load(Ordering::Relaxed) { return None }
-        Some(Map::assemble(root, w.done.into_inner().unwrap(), w.unreadable.into_inner()))
+        Some(Map { log, ..Map::assemble(root, w.done.into_inner().unwrap(), w.unreadable.into_inner()) })
     }
 
     /// The drive's own file table holds everything in one place. Reading it takes seconds, but needs admin rights and NTFS.
     pub fn read_table(root: &Path, progress: &Progress) -> Option<Map> {
         let drive = root.to_string_lossy();
         if drive.len() != 3 { return None }
-        Map::from_table(root, &mft::read_volume(&drive[..2], &progress.cancel).ok()?, progress)
+        let log = journal::mark(root).unwrap_or_default();
+        Some(Map { log, ..Map::from_table(root, &mft::read_volume(&drive[..2], &progress.cancel).ok()?, progress)? })
+    }
+
+    /// The same drive as it is now, by reading only the folders in which something changed. None when that isn't possible.
+    pub fn refresh(&self) -> Option<Map> {
+        let (folders, log) = journal::changed(&self.root, self.log)?;
+        Some(Map { log, ..self.renew(&folders) })
+    }
+
+    /// Reads these folders again and takes everything else over.
+    fn renew(&self, folders: &[PathBuf]) -> Map {
+        let stale: std::collections::HashSet<u32> = folders.iter().filter_map(|p| self.locate(p)).collect();
+        let cluster = cluster(&self.root);
+        // What is new goes by its path, the rest by its place in the old map.
+        let mut queue = std::collections::VecDeque::from([(Some(0u32), None::<PathBuf>, 0u32)]);
+        let (mut done, mut next) = (Vec::new(), 1u32);
+        while let Some((old, new, id)) = queue.pop_front() {
+            let (mut entries, mut kids) = (Vec::new(), Vec::new());
+            let known: Vec<u32> = old.map_or(vec![], |o| { let n = &self.nodes[o as usize]; (n.first..n.first + n.count).filter(|c| !self.nodes[*c as usize].gone).collect() });
+            let copy = |c: u32| { let n = &self.nodes[c as usize]; Raw { name: n.name.clone(), dir: n.dir, size: if n.dir { 0 } else { n.size }, disk: n.own, note: n.note, modified: n.modified } };
+            let dir = match (old, new) { (_, Some(p)) => Some(p), (Some(o), None) if stale.contains(&o) => self.path(o), _ => None };
+            let mut fresh = Vec::new();
+            if dir.as_deref().is_some_and(|d| list(d, |e| if !e.link { fresh.push(e) })) {
+                let dir = dir.unwrap();
+                let before: std::collections::HashMap<&str, u32> = known.iter().map(|c| (&*self.nodes[*c as usize].name, *c)).collect();
+                for e in fresh {
+                    let was = before.get(e.name.as_str()).copied().filter(|c| self.nodes[*c as usize].dir == e.dir);
+                    if e.dir { kids.push((was, was.is_none().then(|| dir.join(&e.name)), entries.len() as u32)) }
+                    let size = if e.dir || e.cloud { 0 } else { e.size };
+                    entries.push(match was {
+                        Some(c) if e.dir || self.nodes[c as usize].size == size || self.nodes[c as usize].note == AGAIN => Raw { modified: (e.modified / 60) as u32, ..copy(c) },
+                        _ => Raw { name: e.name.into_boxed_str(), dir: e.dir, size, disk: size.next_multiple_of(cluster), note: 0, modified: (e.modified / 60) as u32 },
+                    });
+                }
+                entries.extend(known.iter().filter(|c| self.nodes[**c as usize].note == FIXED).map(|c| copy(*c)));
+            } else {
+                for c in known {
+                    if self.nodes[c as usize].dir { kids.push((Some(c), None, entries.len() as u32)) }
+                    entries.push(copy(c));
+                }
+            }
+            if entries.is_empty() { continue }
+            let base = next;
+            next += entries.len() as u32;
+            queue.extend(kids.into_iter().map(|(o, p, at)| (o, p, base + at)));
+            done.push(Listing { base, parent: id, entries });
+        }
+        Map::assemble(&self.root, done, self.unreadable)
+    }
+
+    /// Folders whose name fits.
+    pub fn folders(&self, fits: impl Fn(&str) -> bool + Sync) -> Vec<PathBuf> {
+        let ids: Vec<u32> = POOL.install(|| (1..self.nodes.len() as u32).into_par_iter().filter(|i| { let n = &self.nodes[*i as usize]; n.dir && !n.gone && fits(&n.name) }).collect());
+        ids.into_iter().filter_map(|i| self.path(i)).collect()
     }
 
     fn from_table(root: &Path, table: &mft::Table, progress: &Progress) -> Option<Map> {
@@ -225,9 +329,9 @@ impl Map {
                 // Of a file with several names only the first one counts, and of a file in the cloud only what is here.
                 let size = if e.dir() || again || special && e.alloc == 0 { 0 } else { e.size };
                 bytes += size;
-                entries.push(Raw { name: name.into(), dir: e.dir(), size, disk: if again { 0 } else { e.alloc }, note: if again { AGAIN } else { 0 } });
+                entries.push(Raw { name: name.into(), dir: e.dir(), size, disk: if again { 0 } else { e.alloc }, note: if again { AGAIN } else { 0 }, modified: (e.modified / 600_000_000) as u32 });
             }
-            if record == TOP && own > 0 { entries.push(Raw { name: "NTFS tables and logs".into(), dir: false, size: own, disk: own, note: FIXED }) }
+            if record == TOP && own > 0 { entries.push(Raw { name: "NTFS tables and logs".into(), dir: false, size: own, disk: own, note: FIXED, modified: 0 }) }
             if entries.is_empty() { continue }
             progress.files.fetch_add(entries.len() as u64, Ordering::Relaxed);
             progress.bytes.fetch_add(bytes, Ordering::Relaxed);
@@ -239,10 +343,10 @@ impl Map {
     }
 
     fn assemble(root: &Path, mut done: Vec<Listing>, unreadable: u32) -> Map {
-        let blank = |r: Raw, parent| Node { name: r.name, parent, size: r.size, disk: r.disk, note: r.note, files: !r.dir as u32, folders: 0, first: 0, count: 0, kind: OTHER, dir: r.dir, gone: false };
+        let blank = |r: Raw, parent| Node { name: r.name, parent, size: r.size, disk: r.disk, own: r.disk, modified: r.modified, note: r.note, files: !r.dir as u32, folders: 0, first: 0, count: 0, kind: OTHER, dir: r.dir, gone: false };
         done.sort_unstable_by_key(|l| l.base);
         let mut nodes = Vec::with_capacity(1 + done.iter().map(|l| l.entries.len()).sum::<usize>());
-        nodes.push(blank(Raw { name: root.to_string_lossy().into(), dir: true, size: 0, disk: 0, note: 0 }, 0));
+        nodes.push(blank(Raw { name: root.to_string_lossy().into(), dir: true, size: 0, disk: 0, note: 0, modified: 0 }, 0));
         for l in done {
             nodes[l.parent as usize].first = l.base;
             nodes[l.parent as usize].count = l.entries.len() as u32;
@@ -256,7 +360,7 @@ impl Map {
             nodes[p].folders += nodes[i].folders + nodes[i].dir as u32;
         }
         let types = sort_types(&mut nodes);
-        Map { root: root.to_path_buf(), nodes, types, unreadable }
+        Map { root: root.to_path_buf(), nodes, types, unreadable, log: Default::default() }
     }
 
     pub fn path(&self, id: u32) -> Option<PathBuf> {
@@ -300,21 +404,27 @@ impl Map {
         })
     }
 
-    /// Every file below `id` as a block, down to what can still be seen.
-    /// Files and folders by a part of their name, or by "*.mp4". Without a text: the biggest files.
-    pub fn find(&self, text: &str, kind: Option<u8>, disk: bool) -> Found {
+    /// Files and folders by a part of their name, or by "*.mp4". Several words may come in any order. Without a text: the biggest files.
+    pub fn find(&self, text: &str, f: &Filter, disk: bool) -> Found {
         const MOST: usize = 300;
-        let text = text.trim().to_lowercase();
-        let text = if matches!(text.as_str(), "*" | "*.*") { String::new() } else { text };
-        let ending = text.strip_prefix('*').filter(|t| t.starts_with('.') && !t.contains('*'));
-        let fits = |n: &Node| {
+        let wanted = Wanted::new(text);
+        let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs()) + 11_644_473_600) / 60;
+        let day = |days: u32| now.saturating_sub(days as u64 * 1440) as u32;
+        let (older, newer) = (f.older.map(day), f.newer.map(day));
+        // Folders have no size or date of their own.
+        let files_only = f.min > 0 || f.max.is_some() || f.older.is_some() || f.newer.is_some() || f.kind.is_some() || wanted.empty();
+        let within = f.folder.filter(|i| *i != 0).map(|i| self.inside(i));
+        let fits = |i: u32| {
+            let n = &self.nodes[i as usize];
             // A file with several names is listed once, unless someone looks for one of the names.
-            if n.note == FIXED || (n.note != 0 && text.is_empty()) || n.gone || kind.is_some_and(|k| n.dir || n.kind != k) { return false }
-            if text.is_empty() { return !n.dir }
-            let name = n.name.to_lowercase();
-            match ending { Some(e) => !n.dir && name.ends_with(e), None => name.contains(&text) }
+            if n.note == FIXED || n.gone || (files_only && n.dir) || (n.note != 0 && wanted.empty()) || f.kind.is_some_and(|k| n.kind != k) { return false }
+            let size = self.weight(i, disk);
+            if size < f.min || f.max.is_some_and(|m| size > m) { return false }
+            // Nobody knows when the ones with 0 were changed.
+            if older.is_some_and(|t| n.modified == 0 || n.modified > t) || newer.is_some_and(|t| n.modified < t) { return false }
+            within.as_ref().is_none_or(|w| w[i as usize]) && wanted.fits(&n.name, n.dir)
         };
-        let mut all: Vec<u32> = POOL.install(|| (1..self.nodes.len() as u32).into_par_iter().filter(|i| fits(&self.nodes[*i as usize])).collect());
+        let mut all: Vec<u32> = POOL.install(|| (1..self.nodes.len() as u32).into_par_iter().filter(|i| fits(*i)).collect());
         // Something in a deleted folder isn't marked itself.
         if self.nodes.iter().any(|n| n.gone) { all.retain(|i| self.path(*i).is_some()) }
         let files = all.iter().map(|i| &self.nodes[*i as usize]).filter(|n| !n.dir);
@@ -322,11 +432,43 @@ impl Map {
         let count = all.len();
         if count > MOST { all.select_nth_unstable_by_key(MOST, |i| std::cmp::Reverse(self.weight(*i, disk))); all.truncate(MOST) }
         all.sort_unstable_by_key(|i| (std::cmp::Reverse(self.weight(*i, disk)), *i));
-        let hits = all.into_iter().filter_map(|id| {
-            let n = &self.nodes[id as usize];
-            Some(Hit { id, name: n.name.to_string(), folder: self.path(n.parent)?.to_string_lossy().into_owned(), size: n.size, disk: n.disk, dir: n.dir, kind: n.kind })
-        }).collect();
-        Found { hits, count, size, disk: on_disk }
+        Found { hits: all.into_iter().filter_map(|id| self.hit(id)).collect(), count, size, disk: on_disk }
+    }
+
+    fn hit(&self, id: u32) -> Option<Hit> {
+        let n = &self.nodes[id as usize];
+        Some(Hit { id, name: n.name.to_string(), folder: self.path(n.parent)?.to_string_lossy().into_owned(), size: n.size, disk: n.disk, dir: n.dir, kind: n.kind })
+    }
+
+    /// For each entry whether it lies in this folder. Parents come first, so one pass is enough.
+    fn inside(&self, folder: u32) -> Vec<bool> {
+        let mut v = vec![false; self.nodes.len()];
+        for i in folder as usize + 1..self.nodes.len() { let p = self.nodes[i].parent; v[i] = p == folder || v[p as usize] }
+        v
+    }
+
+    /// The names that fit best, for a search over everything: the whole name first, then its beginning, then the beginning of a
+    /// word in it. The number says how well, 0 is best. Bigger ones come first among equals.
+    pub fn best(&self, text: &str, most: usize) -> Vec<(u8, Hit)> {
+        let wanted = Wanted::new(text);
+        if wanted.empty() { return vec![] }
+        let whole = text.trim().to_lowercase();
+        let rank = |name: &str| {
+            let n = name.to_lowercase();
+            if n == whole || n.rsplit_once('.').is_some_and(|(stem, _)| stem == whole) { return 0 }
+            if n.starts_with(&whole) { return 1 }
+            if n.match_indices(&whole).any(|(i, _)| n[..i].chars().next_back().is_some_and(|c| !c.is_alphanumeric())) { 2 } else { 3 }
+        };
+        let mut all: Vec<(u8, u32)> = POOL.install(|| (1..self.nodes.len() as u32).into_par_iter().filter_map(|i| {
+            let n = &self.nodes[i as usize];
+            (n.note == 0 && !n.gone && wanted.fits(&n.name, n.dir)).then(|| (rank(&n.name), i))
+        }).collect());
+        let key = |(r, i): &(u8, u32)| (*r, std::cmp::Reverse(self.nodes[*i as usize].size), *i);
+        // Some can lie in a deleted folder, so a few more than asked for.
+        let many = most * 4;
+        if all.len() > many { all.select_nth_unstable_by_key(many, key); all.truncate(many) }
+        all.sort_unstable_by_key(key);
+        all.into_iter().filter_map(|(r, i)| Some((r, self.hit(i)?))).take(most).collect()
     }
 
     pub fn is_fixed(&self, id: u32) -> bool {
@@ -425,20 +567,23 @@ fn sort_types(nodes: &mut [Node]) -> Vec<FileType> {
 }
 
 /// Saved maps start with this. Change it when the format changes, then old ones are ignored.
-const FORMAT: &[u8; 8] = b"CSMAP\x02\0\0";
+const FORMAT: &[u8; 8] = b"CSMAP\x03\0\0";
 
 impl Map {
     /// Everything as plain bytes, so the map is there right away the next time.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut o = Vec::with_capacity(self.nodes.len() * 48);
+        let mut o = Vec::with_capacity(self.nodes.len() * 60);
         let text = |o: &mut Vec<u8>, s: &str| { o.extend((s.len() as u32).to_le_bytes()); o.extend(s.as_bytes()) };
         o.extend(FORMAT);
         text(&mut o, &self.root.to_string_lossy());
+        o.extend(self.log.id.to_le_bytes());
+        o.extend(self.log.next.to_le_bytes());
         o.extend((self.nodes.len() as u32).to_le_bytes());
         for n in &self.nodes {
-            for v in [n.parent, n.files, n.folders, n.first, n.count] { o.extend(v.to_le_bytes()) }
+            for v in [n.parent, n.files, n.folders, n.first, n.count, n.modified] { o.extend(v.to_le_bytes()) }
             o.extend(n.size.to_le_bytes());
             o.extend(n.disk.to_le_bytes());
+            o.extend(n.own.to_le_bytes());
             o.extend([n.kind, n.dir as u8 | (n.gone as u8) << 1 | n.note << 2]);
             text(&mut o, &n.name);
         }
@@ -464,20 +609,21 @@ impl Map {
         let mut i = In(b);
         if &i.take::<8>()? != FORMAT { return None }
         let root = PathBuf::from(&*i.text()?);
+        let log = journal::Mark { id: i.u64()?, next: i.u64()? as i64 };
         let count = i.u32()? as usize;
-        if count == 0 || count > b.len() / 42 { return None }
+        if count == 0 || count > b.len() / 54 { return None }
         let mut nodes = Vec::with_capacity(count);
         for n in 0..count {
-            let [parent, files, folders, first, kids] = [i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?];
-            let (size, disk) = (i.u64()?, i.u64()?);
+            let [parent, files, folders, first, kids, modified] = [i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?, i.u32()?];
+            let (size, disk, own) = (i.u64()?, i.u64()?, i.u64()?);
             let [kind, flags] = i.take()?;
             // Children always come after their folder. Anything else could send a later walk in circles.
             if (n > 0 && parent as usize >= n) || first as usize + kids as usize > count || (kids > 0 && first as usize <= n) { return None }
-            nodes.push(Node { name: i.text()?, parent, size, disk, note: flags >> 2 & 3, files, folders, first, count: kids, kind, dir: flags & 1 != 0, gone: flags & 2 != 0 });
+            nodes.push(Node { name: i.text()?, parent, size, disk, own, modified, note: flags >> 2 & 3, files, folders, first, count: kids, kind, dir: flags & 1 != 0, gone: flags & 2 != 0 });
         }
         let mut types = Vec::new();
         for _ in 0..i.u32()?.min(64) { types.push(FileType { name: i.text()?.into(), size: i.u64()?, disk: i.u64()?, files: i.u32()? }) }
-        i.0.is_empty().then_some(Map { root, nodes, types, unreadable: 0 })
+        i.0.is_empty().then_some(Map { root, nodes, types, unreadable: 0, log })
     }
 }
 
@@ -528,7 +674,7 @@ mod tests {
             let Some(m) = Map::read_table(Path::new(&d.path), &Progress::default()) else { println!("SPEED {} not readable", d.path); continue };
             let v = m.view(0, true).unwrap();
             println!("SPEED {} {} ms, {} files, {:.1} GB, on disk {:.1} GB, Windows says {:.1} GB used", d.path, t.elapsed().as_millis(), v.files, v.size as f64 / 1e9, v.disk as f64 / 1e9, (d.total - d.free) as f64 / 1e9);
-            for (n, f) in [("list", Box::new(|| { m.view(0, true); }) as Box<dyn Fn()>), ("blocks", Box::new(|| { m.chart(0, 1070.0, 266.0, true); })), ("find", Box::new(|| { m.find("dll", None, true); })), ("save", Box::new(|| { m.to_bytes(); }))] {
+            for (n, f) in [("list", Box::new(|| { m.view(0, true); }) as Box<dyn Fn()>), ("blocks", Box::new(|| { m.chart(0, 1070.0, 266.0, true); })), ("find", Box::new(|| { m.find("dll", &Filter::default(), true); })), ("save", Box::new(|| { m.to_bytes(); }))] {
                 let t = std::time::Instant::now();
                 f();
                 println!("SPEED    {n} {} ms", t.elapsed().as_millis());
@@ -560,16 +706,82 @@ mod tests {
         add(40, false, 11, "$UsnJrnl", 0, 8192, 0);
         let m = Map::from_table(Path::new("X:\\"), &t, &Progress::default()).unwrap();
         let v = m.view(0, true).unwrap();
+        let all = Filter::default();
         let names: Vec<(&str, u64, u64)> = v.parts.iter().map(|p| (p.name.as_str(), p.size, p.disk)).collect();
         assert_eq!(names, [("Games", 9150, 12288), ("NTFS tables and logs", 12288, 12288), ("OneDrive", 10, 4096)]);
         assert!(m.is_fixed(v.parts[1].id) && !m.is_fixed(v.parts[0].id));
         let games = m.view(v.parts[0].id, true).unwrap();
         let deep = m.view(games.parts[0].id, true).unwrap();
         assert!(deep.parts.iter().any(|p| p.name == "one.bin" && p.size == 0 && p.note == AGAIN));
-        assert_eq!(m.find("*.BIN", None, false).hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["packed.bin", "one.bin", "two.bin", "one.bin"], "both names of one file");
-        assert_eq!(m.find("*.*", None, true).count, m.find("", None, true).count);
-        assert_eq!((m.find("", None, true).count, m.find("deep", None, true).hits.len(), m.find("nothing", None, true).count), (5, 1, 0));
+        assert_eq!(m.find("*.BIN", &all, false).hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["packed.bin", "one.bin", "two.bin", "one.bin"], "both names of one file");
+        assert_eq!(m.find("*.*", &all, true).count, m.find("", &all, true).count);
+        assert_eq!((m.find("", &all, true).count, m.find("deep", &all, true).hits.len(), m.find("nothing", &all, true).count), (5, 1, 0));
         assert_eq!(m.path(games.parts[0].id).unwrap(), Path::new("X:\\Games\\deep"));
+    }
+
+    #[test]
+    fn searches_can_be_narrowed() {
+        let root = std::env::temp_dir().join(format!("cleansweep-test-find-{}", std::process::id()));
+        for (p, n) in [("Trips\\Big Holiday Video.mp4", 5000), ("Trips\\holiday.txt", 10), ("Other\\video of a holiday.mp4", 900), ("Other\\Vidéo ÉTÉ.mp4", 20)] {
+            std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            std::fs::write(root.join(p), vec![0; n]).unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(400 * 86400);
+        std::fs::File::options().write(true).open(root.join("Trips\\holiday.txt")).unwrap().set_modified(old).unwrap();
+        let m = Map::build(&root, &Progress::default()).unwrap();
+        let m = Map::from_bytes(&m.to_bytes()).unwrap();
+        let names = |t: &str, f: Filter| m.find(t, &f, false).hits.into_iter().map(|h| h.name).collect::<Vec<_>>();
+        assert_eq!(names("video HOLIDAY", Filter::default()), ["Big Holiday Video.mp4", "video of a holiday.mp4"], "words in any order");
+        assert_eq!(names("holiday *.txt", Filter::default()), ["holiday.txt"]);
+        assert_eq!(names("été", Filter::default()), ["Vidéo ÉTÉ.mp4"]);
+        assert_eq!(names("", Filter { min: 800, max: Some(1000), ..Default::default() }), ["video of a holiday.mp4"]);
+        assert_eq!(names("", Filter { older: Some(365), ..Default::default() }), ["holiday.txt"]);
+        assert_eq!(names("", Filter { newer: Some(30), ..Default::default() }).len(), 3);
+        assert_eq!(names("holiday", Filter { folder: m.locate(&root.join("Trips")), ..Default::default() }).len(), 2);
+        assert_eq!(names("trips", Filter::default()), ["Trips"]);
+        assert_eq!(m.best("holiday", 9).iter().map(|(r, h)| (*r, h.name.as_str())).collect::<Vec<_>>(), [(0, "holiday.txt"), (2, "Big Holiday Video.mp4"), (2, "video of a holiday.mp4")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_renewed_map_equals_a_new_one() {
+        let root = std::env::temp_dir().join(format!("cleansweep-test-renew-{}", std::process::id()));
+        let put = |p: &str, n: usize| { std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap(); std::fs::write(root.join(p), vec![0; n]).unwrap() };
+        for (p, n) in [("a\\one.bin", 100), ("a\\deep\\two.bin", 50), ("b\\three.bin", 30), ("c\\gone\\x.bin", 9), ("four.bin", 7)] { put(p, n) }
+        let old = Map::build(&root, &Progress::default()).unwrap();
+        // Grown, new, a new folder in a new folder, deleted, and a folder moved with all that is in it.
+        put("a\\one.bin", 5000);
+        put("b\\new.bin", 3);
+        put("b\\fresh\\inner\\y.bin", 40);
+        std::fs::remove_dir_all(root.join("c\\gone")).unwrap();
+        std::fs::rename(root.join("a\\deep"), root.join("b\\moved")).unwrap();
+        let all = |m: &Map| {
+            let mut v: Vec<_> = (0..m.nodes.len() as u32).filter_map(|i| { let n = &m.nodes[i as usize]; Some((m.path(i)?, n.size, n.disk, n.files, n.folders)) }).collect();
+            v.sort();
+            v
+        };
+        let new = old.renew(&["a", "b", "c", "c\\gone"].map(|p| root.join(p)));
+        assert_eq!(all(&new), all(&Map::build(&root, &Progress::default()).unwrap()));
+        assert!(Map::from_bytes(&new.to_bytes()).is_some(), "still in the right order");
+        assert_eq!(all(&old.renew(&[])), all(&old), "nothing changed, nothing read");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// How long a real drive takes to catch up. Only reads.
+    #[test]
+    #[ignore]
+    fn real_refresh() {
+        for d in drives() {
+            let root = Path::new(&d.path);
+            println!("{} log {:?}", d.path, journal::mark(root));
+            let t = std::time::Instant::now();
+            let Some(m) = Map::build(root, &Progress::default()) else { continue };
+            let read = t.elapsed();
+            let t = std::time::Instant::now();
+            let new = m.refresh();
+            println!("{} {} files read in {} ms, refreshed: {:?} in {} ms", d.path, m.nodes.len(), read.as_millis(), new.as_ref().map(|n| n.nodes.len()), t.elapsed().as_millis());
+            for q in ["dll", "holiday video", "*.mp4"] { let t = std::time::Instant::now(); let n = m.find(q, &Filter::default(), true).count; let a = t.elapsed(); m.best(q, 20); println!("   {q}: {n} in {} ms, best in {} ms", a.as_millis(), (t.elapsed() - a).as_millis()) }
+        }
     }
 
     #[test]
@@ -587,7 +799,7 @@ mod tests {
         for i in 0..bytes.len() {
             let mut b = bytes.clone();
             b[i] ^= 0xff;
-            if let Some(m) = Map::from_bytes(&b) { m.chart(0, 300.0, 200.0, true); m.find("a", None, true); m.view(1, true); }
+            if let Some(m) = Map::from_bytes(&b) { m.chart(0, 300.0, 200.0, true); m.find("a", &Filter::default(), true); m.best("a", 5); m.view(1, true); }
         }
         let v = m.view(0, false).unwrap();
         assert_eq!((v.size, v.files, v.parts.len()), (187, 4, 3));

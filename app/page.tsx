@@ -1,5 +1,5 @@
-import { CleanSweep } from "@/components/clean-sweep"
+import { MainWindow } from "@/components/window"
 
 export default function Page() {
-  return <CleanSweep />
+  return <MainWindow />
 }

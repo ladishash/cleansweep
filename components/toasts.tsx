@@ -122,7 +122,7 @@ function Card(props: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="toast"
-      className="pointer-events-auto flex animate-in items-start gap-3 rounded-2xl border bg-popover p-3.5 text-popover-foreground shadow-lg duration-200 fade-in slide-in-from-bottom-2 motion-reduce:animate-none"
+      className="pointer-events-auto flex animate-in items-start gap-3 rounded-xl border bg-popover p-3.5 text-popover-foreground shadow-lg duration-200 fade-in slide-in-from-bottom-2 motion-reduce:animate-none"
       {...props}
     />
   )

@@ -215,6 +215,30 @@ fn scanner<'a>(env: &'a Env, app: &'a App, all: &[App], apart: Vec<String>) -> S
     Scanner { env, app, trust_names, apart, dir: dir_ok.and_then(guard::key), terms, guard, out: Scan { still_installed: apps::is_installed(app), ..Default::default() } }
 }
 
+/// Folders with the program's name in places where the scan itself doesn't look, taken from the maps of the drives.
+pub fn elsewhere(env: &Env, app: &App, all: &[App], maps: &[std::sync::Arc<crate::diskmap::Map>]) -> Vec<PathBuf> {
+    const MOST: usize = 12;
+    let s = scanner(env, app, all, vec![]);
+    if !s.trust_names || app.kind == AppKind::Folder { return vec![] }
+    let words: Vec<String> = s.terms.strong.iter().filter(|t| t.chars().count() >= 4).cloned().collect();
+    if words.is_empty() { return vec![] }
+    // The scan knows these places and has its own rules for them.
+    let known: Vec<String> = [&env.local, &env.roaming, &env.local_low, &env.program_data, &env.windows].into_iter().chain(&env.program_files).chain(&env.start_menus).filter_map(|p| guard::key(p)).collect();
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for m in maps {
+        let quick = |n: &str| { let n = names::norm(n); words.iter().any(|w| n.contains(w.as_str())) && s.terms.hit(&n) == Hit::Strong };
+        for p in m.folders(quick) {
+            let Some(k) = guard::key(&p) else { continue };
+            // Parts of other projects, and hidden folders of tools.
+            if k.split('\\').any(|c| c == "node_modules" || c.starts_with(['.', '$'])) || known.iter().any(|d| guard::within(&k, d)) { continue }
+            if s.dir.as_ref().is_some_and(|d| guard::within(&k, d)) || out.iter().any(|(o, _)| guard::within(&k, o)) || !p.is_dir() || s.guard.check(&p).is_err() { continue }
+            out.push((k, p));
+            if out.len() >= MOST { break }
+        }
+    }
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
 /// `listed`: items another scan already shows. They stay on their own there, so this scan leaves them out of its folders.
 fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
     let apart = listed.iter().filter(|i| matches!(i.kind, Kind::Folder | Kind::File)).filter_map(|i| guard::key(Path::new(&i.path))).collect();
@@ -234,6 +258,9 @@ fn scan_beside(env: &Env, app: &App, all: &[App], listed: &[Item]) -> Scan {
         s.tasks();
     }
     s.deep();
+    s.before();
+    s.listed();
+    s.elsewhere();
     if app.kind == AppKind::Folder && s.out.items.iter().any(|i| i.kind == Kind::Service) {
         s.out.notes.push("A Windows service runs from this folder, so its program is probably still installed. Look for it in the list of programs first. Nothing is ticked.".into());
         for i in &mut s.out.items { i.sure = false }
@@ -364,15 +391,120 @@ impl Scanner<'_> {
                 match self.weigh(self.terms.hit(&name)) {
                     _ if self.terms.is_other_maker(&name) => {}
                     Hit::No => {}
-                    h => { self.path(&p, h == Hit::Strong, personal, why(h), None); continue }
+                    h => { self.named_folder(&p, h, personal, None); continue }
                 }
                 let low = name.to_lowercase();
                 if !deeper || SKIP_PARENTS.contains(&low.as_str()) || (low == "microsoft" && self.terms.vendor != "microsoft") { continue }
                 for (q, sub) in dirs_in(&p) {
                     let h = self.weigh(self.terms.pair_hit(&name, &sub));
-                    if h != Hit::No { self.path(&q, h == Hit::Strong, personal, why(h), Some(&p)) }
+                    if h != Hit::No { self.named_folder(&q, h, personal, Some(&p)) }
                 }
             }
+        }
+    }
+
+    /// A folder that goes by its name. When its programs come from someone else, the name says too little.
+    fn named_folder(&mut self, p: &Path, h: Hit, personal: bool, tidy_to: Option<&Path>) {
+        let ours = &self.app.facts.signers;
+        let theirs = if h == Hit::Strong && !ours.is_empty() { crate::sign::signers_in(p, 2) } else { vec![] };
+        match theirs.first().filter(|_| !theirs.iter().any(|s| ours.contains(s))) {
+            Some(other) => { let why = format!("Same name, but its files were signed by {other}"); self.path(p, false, personal, &why, tidy_to) }
+            None => self.path(p, h == Hit::Strong, personal, why(h), tidy_to),
+        }
+    }
+
+    fn is_listed(&self, k: &str) -> bool {
+        self.out.items.iter().filter(|i| matches!(i.kind, Kind::Folder | Kind::File)).filter_map(|i| guard::key(Path::new(&i.path))).any(|h| guard::within(k, &h))
+    }
+
+    /// What was found before uninstalling and is still there. The same rules decide again whether it may go.
+    fn before(&mut self) {
+        for i in self.app.facts.before.clone() {
+            match i.kind {
+                Kind::Folder | Kind::File => {
+                    if guard::key(Path::new(&i.path)).is_some_and(|k| self.is_listed(&k)) { continue }
+                    // Its saves are sorted out again, so nothing personal gets ticked.
+                    self.path(Path::new(&i.path), i.sure, i.saves, &i.reason, i.tidy_to.as_deref().map(Path::new))
+                }
+                Kind::RegKey if !reg::exists(&i.path) => {}
+                Kind::Service if !reg::exists(&i.path) => {}
+                Kind::Task if !Path::new(&i.path).exists() => {}
+                Kind::RegValue | Kind::Firewall if reg::value(&i.path, i.value.as_deref().unwrap_or_default()).is_err() => {}
+                _ => self.reg_item(i.kind, i.path, i.value, i.sure, &i.reason, i.tidy_to),
+            }
+        }
+    }
+
+    /// What Windows Installer noted for this program alone.
+    fn listed(&mut self) {
+        let key = |p: &PathBuf| guard::key(p);
+        let shared: Vec<String> = self.env.common_files.iter().filter_map(key).collect();
+        let own: Vec<String> = [&self.env.documents, &self.env.saved_games, &self.env.public_documents].into_iter().chain(&self.env.desktops).filter_map(key).collect();
+        let mut files: Vec<(String, PathBuf)> = Vec::new();
+        for l in self.app.facts.listed.clone() {
+            let b = l.as_bytes();
+            // "02:\\Software\\Foo\\name": the hive, then a key, then a value. Hives of 64-bit programs start with a 2.
+            if b.len() > 4 && b[..2].iter().all(u8::is_ascii_digit) && &b[2..4] == b":\\" {
+                let hive = match &l[..2] { "01" | "21" => "HKCU", "02" | "22" => "HKLM", _ => continue };
+                let Some((k, _)) = l[4..].rsplit_once('\\') else { continue };
+                let k = match k.split_once('\\') {
+                    Some((soft, rest)) if &l[..2] == "02" && soft.eq_ignore_ascii_case("software") && !rest.to_lowercase().starts_with("wow6432node") => format!("{hive}\\{soft}\\WOW6432Node\\{rest}"),
+                    _ => format!("{hive}\\{k}"),
+                };
+                // The key can hold more than this one value, so that is for the user to decide.
+                if reg::exists(&k) { self.reg_item(Kind::RegKey, k, None, false, LISTED, None) }
+                continue;
+            }
+            let p = PathBuf::from(&l);
+            let Some(k) = guard::key(&p) else { continue };
+            if self.dir.as_ref().is_some_and(|d| guard::within(&k, d)) || !p.is_file() || self.is_listed(&k) { continue }
+            files.push((k, p));
+        }
+        let mut apart: Vec<(String, PathBuf)> = Vec::new();
+        // The outermost folder that may go at all, for each file.
+        let mut tops: std::collections::BTreeMap<String, Vec<(String, PathBuf)>> = Default::default();
+        let mut may: std::collections::HashMap<String, bool> = Default::default();
+        for f in files {
+            let mut up: Vec<&str> = f.0.match_indices('\\').map(|(i, _)| &f.0[..i]).skip(1).collect();
+            up.retain(|d| !own.iter().chain(&shared).any(|o| guard::within(d, o)));
+            let top = up.into_iter().find(|d| *may.entry(d.to_string()).or_insert_with(|| self.guard.check(Path::new(d)).is_ok())).map(String::from);
+            match top { Some(d) => tops.entry(d).or_default().push(f), None => apart.push(f) }
+        }
+        for (d, f) in tops { self.gather(&d, f, &mut apart) }
+        const MOST: usize = 40;
+        if apart.len() > MOST { self.out.notes.push(format!("Windows lists {} more single files of this program. They lie in folders that hold other things too, so they aren't shown.", apart.len() - MOST)) }
+        for (k, p) in apart.into_iter().take(MOST) {
+            self.path(&p, !shared.iter().any(|s| guard::within(&k, s)), own.iter().any(|o| guard::within(&k, o)), LISTED, None)
+        }
+    }
+
+    /// Hundreds of single files help nobody. A folder stands for them when they are nearly all that is in it, and is only
+    /// ticked when they are everything. Otherwise the same goes for each folder inside.
+    fn gather(&mut self, dir: &str, files: Vec<(String, PathBuf)>, apart: &mut Vec<(String, PathBuf)>) {
+        let n = files.len();
+        if n <= 3 { return apart.extend(files) }
+        let real = files[0].1.ancestors().find(|a| guard::key(a).as_deref() == Some(dir)).map_or_else(|| PathBuf::from(dir), Path::to_path_buf);
+        let all = count_files(&real, n * 2);
+        if n * 5 >= all * 4 {
+            let why = if n >= all { LISTED.to_string() } else { format!("{LISTED}: {n} of the {all} files in it") };
+            return self.path(&real, n >= all, false, &why, None);
+        }
+        let mut inside: std::collections::BTreeMap<String, Vec<(String, PathBuf)>> = Default::default();
+        for f in files {
+            match f.0[dir.len() + 1..].find('\\') { Some(i) => inside.entry(f.0[..dir.len() + 1 + i].to_string()).or_default().push(f), None => apart.push(f) }
+        }
+        for (d, f) in inside { self.gather(&d, f, apart) }
+    }
+
+    /// The name alone proves little there, so none of these starts ticked.
+    fn elsewhere(&mut self) {
+        for p in self.app.facts.elsewhere.clone() {
+            if guard::key(&p).is_some_and(|k| self.is_listed(&k)) { continue }
+            // Among someone's videos or documents it is most likely something they made themselves.
+            let e = self.env;
+            let own = [&e.documents, &e.saved_games, &e.public_documents].into_iter().chain(&e.desktops).chain(&e.keep).filter_map(|o| guard::key(o));
+            let personal = guard::key(&p).is_some_and(|k| own.into_iter().any(|o| guard::within(&k, &o)));
+            self.path(&p, false, personal, "Has its name, but lies in an unusual place", None);
         }
     }
 
@@ -544,6 +676,18 @@ impl Scanner<'_> {
             }
         }
     }
+}
+
+const LISTED: &str = "In Windows' list of what this program installed";
+
+/// Files in a folder and everything below. Stops counting soon after `enough`.
+fn count_files(dir: &Path, enough: usize) -> usize {
+    let (mut n, mut stack) = (0, vec![dir.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        crate::diskmap::list(&d, |e| if e.link { n += 1 } else if e.dir { stack.push(d.join(e.name)) } else { n += 1 });
+        if n > enough { break }
+    }
+    n
 }
 
 pub const FIREWALL: &str = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules";

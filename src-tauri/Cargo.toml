@@ -1,6 +1,6 @@
 [package]
 name = "cleansweep"
-version = "1.4.0"
+version = "1.5.0"
 description = "Uninstalls programs and cleans up what they leave behind"
 edition = "2024"
 
@@ -36,9 +36,13 @@ features = [
   "Storage_Streams",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_Services",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

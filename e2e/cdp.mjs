@@ -26,7 +26,15 @@ export const use = async (which) => {
   }
   await send("Runtime.enable"); await send("Log.enable"); await send("Page.enable")
 }
-export const js = async (expression) => {
+// The main window keeps the tab that is behind in the page. Here "document" only finds what is in front, as a person would.
+const FRONT = `new Proxy(window.document, { get(d, k) {
+  const ahead = (e) => !e.closest("[data-behind]")
+  if (k === "querySelectorAll") return (s) => [...d.querySelectorAll(s)].filter(ahead)
+  if (k === "querySelector") return (s) => [...d.querySelectorAll(s)].find(ahead) ?? null
+  return typeof d[k] === "function" ? d[k].bind(d) : d[k]
+} })`
+export const js = async (code) => {
+  const expression = `((document) => (${code}))(${FRONT})`
   const r = (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? "script failed")
   return r.result.value

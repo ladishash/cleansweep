@@ -19,9 +19,13 @@ without them.
 
 ## Uninstall a program
 
-Pick a program and click Uninstall. Its own uninstaller runs first. When that's done, CleanSweep looks for what it left
+Pick a program and click Uninstall. CleanSweep first notes what belongs to it, then its own uninstaller runs. When that's done, CleanSweep looks for what it left
 behind and shows you the list: folders in AppData and Program Files, registry entries, shortcuts, right-click menu
 entries, firewall rules, services and scheduled tasks. You decide what goes.
+
+It also reads Windows' own list of what a program installed, when there is one, and looks for folders with the program's
+name on every drive you have opened in Disk map. A folder found only by its name starts unticked, and so does one whose
+files were signed by someone else.
 
 ![Leftovers of a game, with its saves listed separately](docs/leftovers.png)
 
@@ -42,6 +46,9 @@ so those come last.
 Games from the Epic Games Launcher are listed too. CleanSweep opens the launcher, you uninstall the game in its Library,
 and the search for leftovers starts when it's gone. I haven't tried this with a real Epic game.
 
+The search box finds "gta" for Grand Theft Auto and puts the best match first. When nothing fits, it shows names that
+differ by a letter or two. Ctrl+K searches programs and files together.
+
 ## Start from a folder
 
 If you have a folder and don't know what it belongs to, click Remove a folder. CleanSweep looks at the names and file
@@ -51,15 +58,17 @@ types in it and tells you which program it came from. You can remove only the fo
 
 ## See what takes up space
 
-Disk map opens in its own window, so you can keep working in the program list. It starts on the drive you looked at
+Disk map is a tab in the top right corner. Both tabs stay the way you left them, and the button next to Read again opens the map in its own
+window next to your programs. It starts on the drive you looked at
 last. Unfold folders to see the size and the
-number of files and folders in each one. Every coloured block below the list is a file. Click one to find it in the
+number of files and folders in each one. Every block below the list is a file. Click one to find it in the
 list, and click a drive on the left to switch to it. The free space is shown under each drive.
 
 ![The disk map of a drive](docs/disk-map.png)
 
 The Files tab starts with the biggest files on the drive. Type part of a name to search, or `*.mp4` for one file type.
-Clicking a file type on the right shows only its blocks and files.
+Clicking a file type on the right shows only its blocks and files. Two lists beside the search leave out small or recent
+files. You can type that too: `*.mp4 >1GB older than 1 year`. Right-click a folder to search only in there.
 
 To remove several things at once, tick their boxes, or use Ctrl+click and Shift+click. CleanSweep checks each one the
 same way as a single folder. It leaves out folders of installed programs and tells you why. Right-click anything to show
@@ -111,13 +120,14 @@ npm install
 .\release.ps1
 ```
 
-| Command | What it does |
-|---|---|
-| `npm run dev` | Shows the screens in a browser with made-up data |
-| `cargo test --lib` in `src-tauri`, with `CLEANSWEEP_NO_ADMIN=1` set | Runs the tests against a fake PC in a temp folder |
-| `e2e\build.ps1`, then `e2e\run.ps1` | Clicks through the real app with a made-up program |
-| `e2e\admin.ps1` | Does the same with admin rights, a service, a scheduled task and firewall rules |
-| `e2e\update.ps1`, with an older release in `e2e\update-test` | Presses Update and checks that the new version starts |
+| Command                                                             | What it does                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `npm run dev`                                                       | Shows the screens in a browser with made-up data                                |
+| `npm test`                                                          | Tests how the search understands what you type                                  |
+| `cargo test --lib` in `src-tauri`, with `CLEANSWEEP_NO_ADMIN=1` set | Runs the tests against a fake PC in a temp folder                               |
+| `e2e\build.ps1`, then `e2e\run.ps1`                                 | Clicks through the real app with a made-up program                              |
+| `e2e\admin.ps1`                                                     | Does the same with admin rights, a service, a scheduled task and firewall rules |
+| `e2e\update.ps1`, with an older release in `e2e\update-test`        | Presses Update and checks that the new version starts                           |
 
 The Rust code is in `src-tauri\src`. The window is Next.js with shadcn/ui, in `app` and `components`.
 

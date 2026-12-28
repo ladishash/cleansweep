@@ -815,3 +815,152 @@ fn real_usage_dry_run() {
     }
     println!("sizes in {} ms", t.elapsed().as_millis());
 }
+
+/// The path of a file as Windows Installer writes it down for each part of a program.
+fn installer_part(pc: &FakePc, part: &str, products: &[(&str, &str)]) {
+    let k = reg::create(&pc.sw(&format!("Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Components\\{part}")));
+    for (id, path) in products { k.set_value(apps::packed(id).unwrap(), path).unwrap(); }
+}
+
+#[test]
+fn windows_installers_list_finds_files_with_other_names() {
+    const ID: &str = "{6D809377-6AF0-444B-8957-A3773F022011}";
+    const OTHER: &str = "{6D809377-6AF0-444B-8957-A3773F022012}";
+    let pc = FakePc::new("msi");
+    let dir = pc.root.join("Program Files\\Zorbex");
+    pc.file("Program Files\\Zorbex\\zorbex.exe");
+    pc.install(ID, "Zorbex", "Quux Labs", &dir);
+    let k = reg::create(&pc.sw(&format!("{UNINSTALL}\\{ID}")));
+    k.set_value("UninstallString", &format!("MsiExec.exe /I{ID}")).unwrap();
+    let odd = pc.file("Roaming\\qx\\helper.dat");
+    let shared = pc.file("Roaming\\qx\\both.dat");
+    let common = pc.file("Program Files\\Common Files\\qx\\part.dll");
+    let mine = pc.file("Documents\\sample.zbx");
+    let counted = pc.file("Roaming\\qx\\counted.dll");
+    reg::create(&pc.sw("Qx Things\\Zb")).set_value("a", &"1").unwrap();
+    for (n, p) in [&odd, &common, &mine].iter().enumerate() { installer_part(&pc, &format!("A{n}"), &[(ID, p.to_str().unwrap())]) }
+    installer_part(&pc, "B", &[(ID, shared.to_str().unwrap()), (OTHER, shared.to_str().unwrap())]);
+    installer_part(&pc, "C", &[(ID, &counted.to_str().unwrap().replacen(':', "?", 1))]);
+    let all = apps::load(&pc.env);
+    let mut app = all.iter().find(|a| a.name == "Zorbex").unwrap().clone();
+    apps::learn(&pc.env, &mut app);
+    let s = scan::scan(&pc.env, &app, &all);
+    let ticked = |p: &Path| s.items.iter().find(|i| Path::new(&i.path) == p).map(|i| i.sure);
+    assert_eq!(ticked(&odd), Some(true), "{:#?}", s.items);
+    assert_eq!(ticked(&common), Some(false), "a shared folder is only a maybe");
+    assert_eq!(ticked(&mine), Some(false), "something in Documents is never ticked");
+    assert_eq!((ticked(&shared), ticked(&counted)), (None, None), "other programs use these too");
+
+    // Many files: a folder stands for them, ticked only when Windows lists all that is in it.
+    for (f, extra) in [("Whole", false), ("Nearly", true), ("Mixed", true)] {
+        for n in 0..8 { let p = pc.file(&format!("Local\\Qx{f}\\in\\{n}.dat")); installer_part(&pc, &format!("{f}{n}"), &[(ID, p.to_str().unwrap())]) }
+        if extra { pc.file(&format!("Local\\Qx{f}\\mine.txt")); }
+    }
+    for n in 0..20 { pc.file(&format!("Local\\QxMixed\\others\\{n}.txt")); }
+    app.facts = Default::default();
+    apps::learn(&pc.env, &mut app);
+    let s = scan::scan(&pc.env, &app, &all);
+    assert!(find(&s, "\\QxWhole").is_some_and(|i| i.sure) && find(&s, "\\QxNearly").is_some_and(|i| !i.sure), "{:#?}", s.items);
+    assert!(find(&s, "\\QxMixed").is_none() && find(&s, "\\QxMixed\\in").is_some_and(|i| i.sure) && !s.items.iter().any(|i| i.path.ends_with("0.dat")), "{:#?}", s.items);
+}
+
+#[test]
+fn what_was_there_before_uninstalling_is_not_forgotten() {
+    let pc = FakePc::new("before");
+    let dir = pc.root.join("Program Files\\Zorbex");
+    pc.file("Program Files\\Zorbex\\zorbex.exe");
+    pc.install("Zorbex", "Zorbex", "Quux Labs", &dir);
+    pc.file("Roaming\\Zorbex\\settings.ini");
+    let save = pc.file("Local\\Odd Name\\saves\\1.sav");
+    let gone = pc.file("Local\\Gone\\x.txt");
+    let other = pc.file("Program Files\\Neighbour\\n.exe");
+    let mut all = apps::load(&pc.env);
+    let mut app = all.iter().find(|a| a.name == "Zorbex").unwrap().clone();
+    apps::learn(&pc.env, &mut app);
+    let mut before = scan::scan(&pc.env, &app, &all).items;
+    let like = before.iter().find(|i| i.path.ends_with("Roaming\\Zorbex")).unwrap().clone();
+    for p in [save.parent().unwrap().parent().unwrap(), gone.parent().unwrap(), other.parent().unwrap()] { before.push(scan::Item { path: p.to_string_lossy().into_owned(), ..like.clone() }) }
+    app.facts.before = before;
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(gone.parent().unwrap()).unwrap();
+    // Since then someone installed a program in one of these folders.
+    pc.install("N", "Neighbour", "Else", other.parent().unwrap());
+    all = apps::load(&pc.env);
+    let s = scan::scan(&pc.env, &app, &all);
+    assert!(find(&s, "Roaming\\Zorbex").is_some_and(|i| i.sure));
+    assert!(s.items.iter().filter(|i| i.path.contains("Odd Name")).all(|i| !i.sure) && s.items.iter().any(|i| i.path.contains("Odd Name") && i.saves), "{:#?}", s.items);
+    assert!(!s.items.iter().any(|i| i.path.contains("Gone") || i.path.contains("Neighbour") || i.path.ends_with("Program Files\\Zorbex")), "{:#?}", s.items);
+}
+
+#[test]
+fn folders_elsewhere_are_found_but_never_ticked() {
+    let pc = FakePc::new("elsewhere");
+    let dir = pc.root.join("Program Files\\Zorbex Studio");
+    pc.file("Program Files\\Zorbex Studio\\zorbex.exe");
+    pc.install("Zorbex", "Zorbex Studio", "Quux Labs", &dir);
+    pc.file("Old stuff\\Zorbex Studio\\data.bin");
+    pc.file("Old stuff\\Zorbex Studio 2\\data.bin");
+    pc.file("Code\\node_modules\\zorbex-studio\\index.js");
+    pc.file("Tools\\Zorbex Studio\\tool.exe");
+    pc.file("Tools\\Zorbex Studio\\Inner\\inner.exe");
+    pc.install("Tool", "Some Tool", "Else", &pc.root.join("Tools\\Zorbex Studio\\Inner"));
+    let all = apps::load(&pc.env);
+    let mut app = all.iter().find(|a| a.name == "Zorbex Studio").unwrap().clone();
+    apps::learn(&pc.env, &mut app);
+    let map = std::sync::Arc::new(crate::diskmap::Map::build(&fs::canonicalize(&pc.root).map(|p| PathBuf::from(p.to_str().unwrap().trim_start_matches("\\\\?\\"))).unwrap(), &Default::default()).unwrap());
+    app.facts.elsewhere = scan::elsewhere(&pc.env, &app, &all, &[map]);
+    assert_eq!(app.facts.elsewhere.len(), 1, "{:?}", app.facts.elsewhere);
+    let s = scan::scan(&pc.env, &app, &all);
+    assert!(find(&s, "Old stuff\\Zorbex Studio").is_some_and(|i| !i.sure), "{:#?}", s.items);
+}
+
+#[test]
+fn a_real_signature_is_read() {
+    let edge = PathBuf::from("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe");
+    if edge.exists() { assert!(crate::sign::signer(&edge).is_some_and(|s| s.starts_with("Microsoft"))) }
+    assert!(crate::sign::signer(Path::new("C:\\nothing.exe")).is_none());
+}
+
+/// What the clues beyond names change, for every program on this PC. Only looks. Lines with "now [x]" need reading.
+#[test]
+#[ignore]
+fn real_clues_dry_run() {
+    let env = Env::real();
+    let all = apps::load(&env);
+    let maps: Vec<_> = std::thread::scope(|s| crate::diskmap::drives().into_iter().map(|d| s.spawn(move || crate::diskmap::Map::build(Path::new(&d.path), &Default::default()))).collect::<Vec<_>>().into_iter().filter_map(|j| j.join().unwrap()).map(std::sync::Arc::new).collect());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::sync::Mutex::new((String::new(), Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let Some(app) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) else { break };
+                if app.hidden || std::env::var("CLEANSWEEP_ONLY").is_ok_and(|o| !o.split(';').any(|n| app.name.contains(n))) { continue }
+                let (mut old, mut new) = (app.clone(), app.clone());
+                let t = std::time::Instant::now();
+                old.facts = app.dir.as_deref().map(apps::read_facts).unwrap_or_default();
+                old.facts.signers.clear();
+                let before = scan::scan(&env, &old, &all).items;
+                let first = t.elapsed();
+                let t = std::time::Instant::now();
+                apps::learn(&env, &mut new);
+                let learned = t.elapsed();
+                new.facts.elsewhere = scan::elsewhere(&env, &new, &all, &maps);
+                let after = scan::scan(&env, &new, &all).items;
+                let second = t.elapsed();
+                let state = |l: &[scan::Item], i: &scan::Item| l.iter().find(|o| o.kind == i.kind && o.path == i.path && o.value == i.value).map_or("not listed", |o| if o.sure { "[x]" } else { "[ ]" });
+                let mut text = String::new();
+                for i in after.iter().chain(before.iter().filter(|i| state(&after, i) == "not listed")) {
+                    let (a, b) = (state(&before, i), state(&after, i));
+                    if a != b { text += &format!("   was {a}, now {b}: {:?} {} ({})\n", i.kind, i.path, i.reason) }
+                }
+                let mut o = out.lock().unwrap();
+                if !text.is_empty() { o.0 += &format!("## {} | listed by Windows Installer: {} | signed by {:?}\n{text}", new.name, new.facts.listed.len(), new.facts.signers) }
+                o.1.push((second.as_millis(), first.as_millis(), learned.as_millis(), new.name.clone()));
+            });
+        }
+    });
+    let (text, mut times) = out.into_inner().unwrap();
+    times.sort();
+    let mid = |f: fn(&(u128, u128, u128, String)) -> u128| { let mut v: Vec<u128> = times.iter().map(f).collect(); v.sort(); v[v.len() / 2] };
+    println!("{text}\n{} programs. In the middle: {} ms before, {} ms now, {} ms of that for the clues. Slowest now: {:?}", times.len(), mid(|t| t.1), mid(|t| t.0), mid(|t| t.2), times.iter().rev().take(4).collect::<Vec<_>>());
+}

@@ -74,6 +74,59 @@ pub struct Facts {
     pub products: Vec<String>,
     /// Unreal project folders.
     pub projects: Vec<String>,
+    /// Who signed its programs.
+    pub signers: Vec<String>,
+    /// Files and registry entries that Windows Installer noted for this program and for no other.
+    pub listed: Vec<String>,
+    /// What a scan found right before its uninstaller ran, when all clues were still there.
+    pub before: Vec<crate::scan::Item>,
+    /// Folders with its name elsewhere on the drives.
+    pub elsewhere: Vec<PathBuf>,
+}
+
+impl Facts {
+    /// Something in here can't be read again after uninstalling.
+    pub fn any(&self) -> bool { !self.exes.is_empty() || !self.listed.is_empty() || !self.before.is_empty() }
+}
+
+/// Reads what the program's folder and Windows Installer say about it, unless that is known already.
+pub fn learn(env: &Env, app: &mut App) {
+    if app.facts.exes.is_empty() && let Some(d) = &app.dir {
+        let new = read_facts(d);
+        app.facts = Facts { listed: std::mem::take(&mut app.facts.listed), before: std::mem::take(&mut app.facts.before), elsewhere: std::mem::take(&mut app.facts.elsewhere), ..new };
+    }
+    if app.facts.listed.is_empty() { app.facts.listed = installer_list(env, app) }
+}
+
+/// "{6D809377-6AF0-444B-8957-A3773F022009}" -> "773908D60FA6B44498753A77F3220090", the way Windows Installer writes it.
+pub fn packed(id: &str) -> Option<String> {
+    let h: Vec<char> = id.chars().filter(|c| *c != '{' && *c != '}' && *c != '-').collect();
+    if h.len() != 32 || !h.iter().all(|c| c.is_ascii_hexdigit()) { return None }
+    let turned = [0..8, 8..12, 12..16].into_iter().flat_map(|r| h[r].iter().rev());
+    Some(turned.chain(h[16..].chunks(2).flat_map(|p| p.iter().rev())).collect::<String>().to_uppercase())
+}
+
+/// Windows Installer keeps one entry for each part of a program, with the programs that use it. Parts that others use too,
+/// or that are meant to stay, are left out.
+fn installer_list(env: &Env, app: &App) -> Vec<String> {
+    use rayon::prelude::*;
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[0-9A-Fa-f-]{36}\}").unwrap());
+    let Some(un) = app.uninstall.as_deref().filter(|u| u.to_lowercase().contains("msiexec")) else { return vec![] };
+    let Some(me) = ID.find(un).and_then(|m| packed(m.as_str())) else { return vec![] };
+    let mut parts = Vec::new();
+    for root in &env.software {
+        let users = format!("{root}\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData");
+        for user in reg::subkeys(&users) {
+            let base = format!("{users}\\{user}\\Components");
+            parts.extend(reg::subkeys(&base).into_iter().map(|p| format!("{base}\\{p}")));
+        }
+    }
+    parts.par_iter().filter_map(|k| {
+        let v = reg::values(k);
+        if v.iter().any(|(n, _)| n.len() == 32 && *n != me) { return None }
+        // A question mark in place of the colon: Windows counts how many programs use this file.
+        v.iter().find(|(n, _)| *n == me).map(|(_, v)| reg::text(v)).filter(|t| t.len() > 3 && t.as_bytes()[1] != b'?')
+    }).collect()
 }
 
 pub const UNINSTALL: &str = "Microsoft\\Windows\\CurrentVersion\\Uninstall";
@@ -357,6 +410,7 @@ pub fn read_facts(dir: &Path) -> Facts {
             }
         }
     }
+    f.signers = crate::sign::signers_in(dir, 2);
     f
 }
 
@@ -379,6 +433,12 @@ mod tests {
         assert_eq!(split_command(r"cmd /c C:\x\un.bat"), ("cmd".into(), r"/c C:\x\un.bat".into()));
         assert_eq!(split_command(r"rundll32 a.dll,Un C:\a\setup.exe -u"), ("rundll32".into(), r"a.dll,Un C:\a\setup.exe -u".into()));
         assert!(uninstall_command(&App { uninstall: Some("no-such-tool-here /x".into()), ..Default::default() }).is_none());
+    }
+
+    #[test]
+    fn packs_ids_like_windows_installer() {
+        assert_eq!(packed("{12345678-90AB-CDEF-1234-567890ABCDEF}").unwrap(), "87654321BA09FEDC21436587 09BADCFE".replace(' ', ""));
+        assert!(packed("{1234}").is_none());
     }
 
     #[test]

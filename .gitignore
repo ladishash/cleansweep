@@ -47,3 +47,5 @@ next-env.d.ts
 /CLAUDE.md
 /e2e/run.log
 /e2e/update-test/
+/.claude/
+/.impeccable/

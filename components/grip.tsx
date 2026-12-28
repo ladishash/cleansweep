@@ -115,7 +115,7 @@ export function Grip({
         set(saved(name) + step * grows * (name === "chart" ? 2 : 8), true)
       }}
       className={cn(
-        "absolute z-10 touch-none outline-none after:absolute after:top-1/2 after:left-1/2 after:-translate-1/2 after:rounded-full after:bg-muted-foreground/30 hover:after:bg-foreground/60 focus-visible:after:bg-foreground/60 active:after:bg-foreground/80",
+        "absolute z-10 touch-none outline-none after:absolute after:top-1/2 after:left-1/2 after:-translate-1/2 after:rounded-full after:bg-muted-foreground/40 hover:after:bg-foreground/60 focus-visible:after:bg-foreground/60 active:after:bg-foreground/80",
         axis === "x" ? "cursor-col-resize" : "cursor-row-resize",
         axis === "y"
           ? "after:h-1 after:w-10"

@@ -1,5 +1,5 @@
+import type { FileFilter } from "@/lib/search"
 import { invoke, isTauri } from "@tauri-apps/api/core"
-import { listen } from "@tauri-apps/api/event"
 
 export type App = {
   id: string
@@ -136,6 +136,15 @@ export type MapChart = {
   height: number
 }
 
+/** A file or folder found by the search over everything. */
+export type Anywhere = {
+  path: string
+  name: string
+  folder: string
+  size: number
+  dir: boolean
+}
+
 export type Update = { version: string; notes: string; size: number }
 
 async function call<T>(
@@ -150,6 +159,9 @@ async function call<T>(
   return invoke<T>(command, args)
 }
 
+/** The two sides of the main window. Each has its own scan and backup. */
+type Side = "list" | "map"
+
 export const api = {
   listApps: () => call<App[]>("list_apps"),
   /** Opens its folder, or the closest one around it that still exists. */
@@ -160,7 +172,7 @@ export const api = {
   traceFolder: (id?: string) => call<Trace>("trace_folder", { id: id ?? null }),
   storeData: (id: string) => call<{ size: number }>("store_data", { id }),
   showStoreData: (id: string) => call<void>("show_store_data", { id }),
-  scanOrphans: () => call<Scan>("scan_orphans"),
+  scanOrphans: (side: Side) => call<Scan>("scan_orphans", { side }),
   startUninstall: (id: string) => call<void>("start_uninstall", { id }),
   uninstallStatus: (id: string) =>
     call<{ installed: boolean; running: boolean; error: string | null }>(
@@ -168,10 +180,11 @@ export const api = {
       { id }
     ),
   /** `folder`: a picked folder that goes together with the program. */
-  scan: (id: string, folder?: string) =>
-    call<Scan>("scan_leftovers", { id, folder: folder ?? null }),
+  scan: (side: Side, id: string, folder?: string) =>
+    call<Scan>("scan_leftovers", { side, id, folder: folder ?? null }),
   /** The leftovers of several programs in one list. */
-  scanPrograms: (ids: string[]) => call<Scan>("scan_programs", { ids }),
+  scanPrograms: (side: Side, ids: string[]) =>
+    call<Scan>("scan_programs", { side, ids }),
   /** Real sizes, for the programs where the folder tells. */
   appSizes: (ids: string[]) =>
     call<Record<string, number>>("app_sizes", { ids }),
@@ -183,12 +196,6 @@ export const api = {
   showItem: (scan: number, id: number) => call<void>("show_item", { scan, id }),
   /** Opens the disk map in its own window. */
   openDisk: () => call<void>("open_disk"),
-  /** Opens the disk map at this folder. */
-  showInMap: (path: string) => call<void>("show_in_map", { path }),
-  /** For the disk map window: the folder it should show, if there is one. */
-  takeGoto: () => call<string | null>("take_goto"),
-  onGoto: (then: () => void) =>
-    isTauri() ? listen("goto", then) : Promise.resolve(() => {}),
   mapLocate: (token: number, path: string) =>
     call<number | null>("map_locate", { token, path }),
   drives: () => call<Drive[]>("drives"),
@@ -204,8 +211,10 @@ export const api = {
   mapCancel: () => call<void>("map_cancel"),
   mapView: (token: number, id: number, disk: boolean) =>
     call<MapView>("map_view", { token, id, disk }),
-  mapFind: (token: number, text: string, kind: number | null, disk: boolean) =>
-    call<MapFound>("map_find", { token, text, kind, disk }),
+  mapFind: (token: number, text: string, filter: FileFilter, disk: boolean) =>
+    call<MapFound>("map_find", { token, text, filter, disk }),
+  /** Files and folders on every drive that was read, best names first. */
+  findAnywhere: (text: string) => call<Anywhere[]>("find_anywhere", { text }),
   mapChart: (
     token: number,
     id: number,
@@ -214,8 +223,8 @@ export const api = {
     disk: boolean
   ) => call<MapChart>("map_chart", { token, id, width, height, disk }),
   /** Several files and folders of the map at once. */
-  scanPicked: (token: number, ids: number[]) =>
-    call<Scan>("scan_picked", { token, ids }),
+  scanPicked: (side: Side, token: number, ids: number[]) =>
+    call<Scan>("scan_picked", { side, token, ids }),
   mapThumb: (token: number, id: number) =>
     call<string | null>("map_thumb", { token, id }),
   /** Opens a picture, video or document in its own program. */
@@ -226,7 +235,7 @@ export const api = {
   checkUpdate: () => call<Update | null>("check_update"),
   /** Closes and restarts the app when it works. */
   installUpdate: () => call<void>("install_update"),
-  openBackup: () => call<void>("open_backup"),
+  openBackup: (side: Side) => call<void>("open_backup", { side }),
 }
 
 export function formatSize(bytes: number) {

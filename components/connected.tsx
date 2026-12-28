@@ -2,7 +2,7 @@
 
 import { ArrowLeftIcon, FolderIcon, TriangleAlertIcon } from "lucide-react"
 
-import { AppIcon } from "@/components/program-list"
+import { AppIcon } from "@/components/app-icon"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -48,7 +48,7 @@ export function Connected({
 
   return (
     <>
-      <header className="flex items-start gap-3 page-x pt-6 pb-4">
+      <header className="flex items-start gap-3 page-x pt-4 pb-4">
         <Button
           variant="ghost"
           size="icon"
@@ -62,7 +62,7 @@ export function Connected({
           <h1
             data-screen-title
             tabIndex={-1}
-            className="font-heading text-xl font-medium break-all outline-none"
+            className="font-heading text-2xl font-bold break-all outline-none"
           >
             {trace.path}
           </h1>
@@ -103,15 +103,14 @@ export function Connected({
         )}
         {groups.map((g) => (
           <section key={g.title} className="flex flex-col gap-2">
-            <h2 className="text-sm font-medium">{g.title}</h2>
-            <ItemGroup className="gap-1.5">
+            <h2 className="font-heading text-sm font-semibold">{g.title}</h2>
+            <ItemGroup className="gap-1">
               {g.links.map(({ app, why }) => (
                 <Item
                   key={app.id}
                   role="listitem"
-                  variant="outline"
                   size="sm"
-                  className="flex-nowrap"
+                  className="flex-nowrap rounded-sm bg-card"
                 >
                   <ItemMedia className="size-8 translate-y-0! self-center!">
                     {app.kind === "folder" ? (
@@ -157,7 +156,7 @@ export function Connected({
           </section>
         ))}
       </main>
-      <footer className="flex items-center justify-end gap-2 border-t page-x py-4">
+      <footer className="flex items-center justify-end gap-2 border-t page-x py-3">
         <Button variant="outline" size="lg" onClick={onBack}>
           Cancel
         </Button>

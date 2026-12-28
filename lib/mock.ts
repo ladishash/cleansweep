@@ -96,6 +96,15 @@ const apps: App[] = [
   ),
 ].sort((a, b) => a.name.localeCompare(b.name))
 
+/** For timing the screens with a long list: open the page with #many. */
+const many = () => location.hash.includes("many")
+const lots: App[] = Array.from({ length: 400 }, (_, i) => {
+  const a = apps[i % apps.length]
+  return i < apps.length
+    ? a
+    : { ...a, id: `${a.id} ${i}`, name: `${a.name} ${i}`, size: a.size / i }
+})
+
 const item = (
   id: number,
   kind: Item["kind"],
@@ -188,7 +197,7 @@ export async function mock(
   await wait(250)
   switch (command) {
     case "list_apps":
-      return apps
+      return many() ? lots : apps
     case "app_icon": {
       const name = String(args?.id)
       const hue = [...name].reduce(
@@ -224,8 +233,6 @@ export async function mock(
         ],
         programs: [],
       } satisfies Trace
-    case "take_goto":
-      return location.hash.includes("goto") ? "f:\\Games\\Dune Racer 2" : null
     case "map_thumb":
       return `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="144"><linearGradient id="g" x2="0" y2="1"><stop stop-color="#f4a259"/><stop offset="1" stop-color="#5b8e7d"/></linearGradient><rect width="256" height="144" fill="url(#g)"/><circle cx="190" cy="48" r="20" fill="#fff3c4"/><path d="M0 144 70 70l50 50 40-30 96 54z" fill="#2d4a43"/></svg>')}`
     case "map_locate":
@@ -293,6 +300,9 @@ export async function mock(
         part(3, "pagefile.sys", 16),
         part(4, "Videos", 2, 12861, 930),
         part(5, "Glasswing CAD", 0.14, 757, 60),
+        ...Array.from({ length: many() ? 400 : 0 }, (_, i) =>
+          part(1000 + i, `Folder ${i}`, 0.1 / (i + 1), 12, 3)
+        ),
       ]
       const base = {
         disk: 131 * gb,
@@ -349,7 +359,7 @@ export async function mock(
           random() < 0.09 * (5 - Math.min(depth, 5))
         )
           return void files.push([11 + (files.length % 3), x, y, bw, bh, type])
-        if (depth === 6) folders.push([1, x, y, bw, bh])
+        if (depth === 6) folders.push([100 + folders.length, x, y, bw, bh])
         const at = 0.28 + random() * 0.5
         const other = random() < 0.35 ? Math.floor(random() * 14) : type
         if (bw > bh) {
@@ -360,7 +370,16 @@ export async function mock(
           cut(x, y + bh * at, bw, bh * (1 - at), depth - 1, other)
         }
       }
-      cut(0, 0, w, h, 10, 0)
+      // The same folders and shares as in the list above it.
+      const games = w * 0.47
+      const steam = h * 0.74
+      const videos = (w - games) * 0.88
+      cut(0, 0, games, h, 10, 0)
+      cut(games, 0, w - games, steam, 10, 3)
+      files.push([3, games, steam, videos, h - steam, 99])
+      cut(games + videos, steam, w - games - videos, h - steam, 5, 2)
+      folders.push([1, 0, 0, games, h], [2, games, 0, w - games, steam])
+      folders.push([4, games + videos, steam, w - games - videos, h - steam])
       return {
         files,
         folders,
@@ -385,6 +404,7 @@ export async function mock(
         height: h,
       } satisfies MapChart
     }
+    case "find_anywhere":
     case "map_find": {
       const all = [
         "dune-world.pak",
@@ -399,8 +419,8 @@ export async function mock(
       const text = String(args?.text ?? "")
         .replace("*", "")
         .toLowerCase()
+      const { min = 0 } = (args?.filter ?? {}) as { min?: number }
       const hits = all
-        .filter((n) => n.includes(text))
         .map((name, i) => ({
           id: 100 + i,
           name,
@@ -410,6 +430,9 @@ export async function mock(
           dir: false,
           kind: i,
         }))
+        .filter((f) => f.name.includes(text) && f.size >= min)
+      if (command === "find_anywhere")
+        return hits.map((f) => ({ ...f, path: `${f.folder}\\${f.name}` }))
       return {
         hits,
         count: hits.length,
