@@ -200,6 +200,10 @@ fn files(guard: &Guard, items: &[&&Item], owner: isize) -> HashMap<usize, Result
     for i in items.iter().filter(|i| matches!(i.kind, Kind::Folder | Kind::File)) {
         let whole = [PathBuf::from(&i.path)];
         out.insert(i.id, Ok(Done::Other));
+        if i.empty && Path::new(&i.path).exists() && !scan::is_empty(Path::new(&i.path)) {
+            out.insert(i.id, Err("Kept, because something is in it now".into()));
+            continue;
+        }
         for p in i.parts.as_deref().unwrap_or(&whole) {
             match reg::gone(std::fs::symlink_metadata(p)) {
                 Ok(true) => continue,

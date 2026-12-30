@@ -18,7 +18,7 @@ const KNOWN: &[&str] = &[
     "internetexplorer", "microsoft", "microsoftnet", "modifiablewindowsapps", "msbuild", "networkservice", "nuget", "nvidia", "nvidiacorporation", "amd", "packagecache", "packages",
     "peerdistrepub", "placeholdertilelogofolder", "programs", "publishers", "realtek", "referenceassemblies", "regid199106commicrosoft", "softwaredistribution", "ssh", "startmenu", "steinberg", "vstplugins", "vst3", "temp",
     "templates", "temporaryinternetfiles", "toastnotificationmanagercompat", "usoprivate", "usoshared", "virtualstore", "windows", "windowsapps", "windowsholographicdevices", "cleansweep",
-    "uninstallinformation", "unity", "crashreportclient", "unrealengine", "squirreltemp", "adobe", "khronos", "oem", "whesvc", "usertile", "mozilla", "google", "steam", "valve",
+    "uninstallinformation", "unity", "crashreportclient", "unrealengine", "squirreltemp", "adobe", "khronos", "oem", "whesvc", "usertile", "mozilla", "google", "steam", "valve", "customofficetemplates", "mygames",
 ];
 
 struct Known {
@@ -246,7 +246,16 @@ pub fn scan(env: &Env, all: &[App]) -> Scan {
         // Unity games keep their saves in LocalLow under any name they like.
         let saves = p.starts_with(&env.local_low) || names::norm(&p.file_name().unwrap_or_default().to_string_lossy()).contains("save") || scan::holds_personal(&p) || scan::may_hold_saves(&p);
         let mut i = item(Kind::Folder, p.to_string_lossy().into_owned(), None, format!("{why}, {}", ago(last)), size);
-        i.saves = saves;
+        i.empty = size == 0 && last.is_none() && scan::is_empty(&p);
+        i.saves = saves && !i.empty;
+        out.items.push(i);
+    }
+    for (p, name) in empty_folders(env, &known) {
+        let path = p.to_string_lossy().into_owned();
+        if guard.check(&p).is_err() || out.items.iter().any(|i| i.path == path) { continue }
+        let changed = p.metadata().and_then(|m| m.modified()).ok();
+        let mut i = item(Kind::Folder, path, None, format!("Empty, and no installed program is called {name}, {}", ago(changed)), 0);
+        i.empty = true;
         out.items.push(i);
     }
     broken(env, &known, &mut out);
@@ -261,7 +270,33 @@ pub fn still_there(env: &Env, all: &[App], items: &[&Item]) -> HashSet<usize> {
 }
 
 fn item(kind: Kind, path: String, value: Option<String>, reason: String, size: u64) -> Item {
-    Item { id: 0, kind, path, value, label: None, reason, size, sure: false, saves: false, parts: None, tidy_to: None }
+    Item { id: 0, kind, path, value, label: None, reason, size, sure: false, saves: false, empty: false, parts: None, tidy_to: None }
+}
+
+/// Folders without a single file, in the places where programs make their folders. One level deeper only below a maker that
+/// still has something installed: elsewhere an empty folder in there is most likely part of a program.
+fn empty_folders(env: &Env, known: &Known) -> Vec<(PathBuf, String)> {
+    let mut roots = vec![env.documents.clone(), env.documents.join("My Games"), env.saved_games.clone(), env.public_documents.clone(), env.local.clone(), env.local.join("Programs"), env.roaming.clone(), env.local_low.clone(), env.program_data.clone()];
+    roots.extend(env.program_files.iter().chain(&env.common_files).chain(&env.start_menus).cloned());
+    let skip = |name: &str| {
+        let n = names::norm(name);
+        name.starts_with('.') || deep::is_guid(name) || scan::is_bare_guid(name) || KNOWN.contains(&n.as_str()) || n.starts_with("microsoft") || n.starts_with("windows") || known.uses(name)
+    };
+    let mut out = Vec::new();
+    for root in roots.iter().filter(|r| !r.as_os_str().is_empty()) {
+        for (p, name) in scan::dirs_in(root) {
+            if roots.contains(&p) || skip(&name) { continue }
+            if !known.vendors.contains(&names::vendor_word(&name)) {
+                if scan::is_empty(&p) { out.push((p, name)) }
+                continue;
+            }
+            for (q, sub) in scan::dirs_in(&p) {
+                // "Cache" or "Logs" says nothing about whose it is.
+                if !skip(&sub) && !names::is_generic(&names::norm(&sub)) && scan::is_empty(&q) { out.push((q, sub)) }
+            }
+        }
+    }
+    out
 }
 
 fn looks_like_program(d: &Path) -> bool {

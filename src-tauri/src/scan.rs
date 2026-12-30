@@ -28,6 +28,8 @@ pub struct Item {
     /// Set when saves or personal files inside this folder are listed on their own: only these parts go, not the folder.
     #[serde(skip)] pub parts: Option<Vec<PathBuf>>,
     pub saves: bool,
+    /// A folder without a single file in it, so nothing gets lost with it.
+    pub empty: bool,
     /// Parent folders or keys up to this one may go too once they are empty.
     #[serde(skip)] pub tidy_to: Option<String>,
 }
@@ -67,6 +69,17 @@ pub fn folder_size(p: &Path) -> u64 {
     crate::diskmap::measure(p).0
 }
 
+/// Only folders inside, if anything. What can't be read counts as full.
+pub fn is_empty(dir: &Path) -> bool {
+    let mut stack = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = stack.pop() {
+        let mut full = false;
+        let read = crate::diskmap::list(&d, |e| if e.dir && !e.link { stack.push((d.join(e.name), depth + 1)) } else { full = true });
+        if full || !read || depth > 32 { return false }
+    }
+    true
+}
+
 /// "48C4687D-9760-4F5B-BAB3-60351B0841E4": a name that tells nothing.
 pub fn is_bare_guid(s: &str) -> bool {
     s.len() == 36 && s.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && s.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
@@ -89,6 +102,8 @@ fn sort_out(dir: &Path, depth: usize, apart: &[String], personal: bool) -> Tree 
     const SAVES: &str = "Looks like save games";
     const PERSONAL: &str = "May hold your own files, such as projects or a profile";
     let name = dir.file_name().map(|n| names::norm(&n.to_string_lossy())).unwrap_or_default();
+    // An empty "Saves" holds nothing to keep.
+    let personal = personal && !((SAVE_DIRS.contains(&name.as_str()) || PERSONAL_DIRS.contains(&name.as_str())) && is_empty(dir));
     if personal && SAVE_DIRS.contains(&name.as_str()) { return Tree::Keep(SAVES, folder_size(dir)) }
     if personal && PERSONAL_DIRS.contains(&name.as_str()) { return Tree::Keep(PERSONAL, folder_size(dir)) }
     if depth > 64 && apart.is_empty() { return Tree::Plain(folder_size(dir)) }
@@ -306,8 +321,14 @@ impl Scanner<'_> {
         let top = tidy_to.map(text);
         let mut add = |path: &Path, reason: String, size: u64, sure: bool, saves: bool, parts: Option<Vec<PathBuf>>, tidy_to: Option<String>| {
             let kind = if path.is_dir() { Kind::Folder } else { Kind::File };
-            self.out.items.push(Item { id: 0, kind, path: text(path), value: None, label: None, reason, size, sure: sure && !saves, saves, parts, tidy_to });
+            self.out.items.push(Item { id: 0, kind, path: text(path), value: None, label: None, reason, size, sure: sure && !saves, saves, empty: false, parts, tidy_to });
         };
+        // Also among the user's own documents: without a file in it there is nothing to lose.
+        if p.is_dir() && is_empty(p) {
+            add(p, format!("{reason}. It is empty"), 0, sure, false, None, top);
+            if let Some(i) = self.out.items.last_mut() { i.empty = true }
+            return;
+        }
         if !p.is_dir() {
             return add(p, reason.into(), p.metadata().map(|m| m.len()).unwrap_or(0), sure, personal, None, top);
         }
@@ -575,7 +596,7 @@ impl Scanner<'_> {
             if self.out.items.iter().any(|i| i.kind == Kind::RegKey && guard::within(&low, &i.path.to_lowercase())) { return }
         }
         if self.out.items.iter().any(|i| i.kind == kind && i.path == path && i.value == value) { return }
-        self.out.items.push(Item { id: 0, kind, path, value, label: None, reason: reason.into(), size: 0, sure, parts: None, saves: false, tidy_to });
+        self.out.items.push(Item { id: 0, kind, path, value, label: None, reason: reason.into(), size: 0, sure, parts: None, saves: false, empty: false, tidy_to });
     }
 
     fn registry_keys(&mut self) {

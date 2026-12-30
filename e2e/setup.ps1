@@ -6,7 +6,7 @@ $dir = "$env:LOCALAPPDATA\Programs\$name"
 $sw = 'HKCU:\Software'
 $un = "$sw\Microsoft\Windows\CurrentVersion\Uninstall\ZorbexTestTool"
 $run = "$sw\Microsoft\Windows\CurrentVersion\Run"
-$made = $dir, "$env:APPDATA\$name", "$env:APPDATA\$name Pro", "$env:LOCALAPPDATA\Quux Test Labs", "$([Environment]::GetFolderPath('Desktop'))\$name.lnk", "$env:USERPROFILE\My Zorbex Files"
+$made = $dir, "$env:APPDATA\$name", "$env:APPDATA\$name Pro", "$env:LOCALAPPDATA\Quux Test Labs", "$([Environment]::GetFolderPath('Desktop'))\$name.lnk", "$env:USERPROFILE\My Zorbex Files", "$([Environment]::GetFolderPath('MyDocuments'))\$name"
 
 if ($Remove) {
     foreach ($p in $made) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force; "removed $p" } }
@@ -24,6 +24,8 @@ New-File "$env:APPDATA\$name Pro\settings.json"
 New-File "$env:LOCALAPPDATA\Quux Test Labs\$name\cache\a.bin"
 New-File "$env:LOCALAPPDATA\Quux Test Labs\$name\Saves\slot1.sav"
 New-File "$env:USERPROFILE\My Zorbex Files\one\drawing.zorbextesttool_pro"
+# An empty folder, as many programs leave them in Documents.
+New-Item -ItemType Directory -Force "$([Environment]::GetFolderPath('MyDocuments'))\$name\Presets" | Out-Null
 # Leaves readme.txt behind, like many real uninstallers do.
 Set-Content "$dir\uninstall me.cmd" "@echo off`r`nreg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZorbexTestTool /f >nul`r`ndel `"%~dp0ZorbexTestTool.exe`"`r`n"
 $k = New-Item $un -Force

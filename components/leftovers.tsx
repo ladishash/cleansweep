@@ -49,11 +49,19 @@ import {
 import { cn } from "@/lib/utils"
 
 const GROUPS: { title: string; hint?: string; has: (i: Item) => boolean }[] = [
-  { title: "Files and folders", has: (i) => isFile(i) && !i.saves },
+  {
+    title: "Files and folders",
+    has: (i) => isFile(i) && !i.saves && !i.empty,
+  },
   {
     title: "Saves and personal files",
     hint: "Not ticked, so you don't lose progress by accident.",
     has: (i) => isFile(i) && i.saves,
+  },
+  {
+    title: "Empty folders",
+    hint: "There isn't a single file in them.",
+    has: (i) => !!i.empty,
   },
   {
     title: "Registry",

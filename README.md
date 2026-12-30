@@ -25,7 +25,8 @@ entries, firewall rules, services and scheduled tasks. You decide what goes.
 
 It also reads Windows' own list of what a program installed, when there is one, and looks for folders with the program's
 name on every drive you have opened in Disk map. A folder found only by its name starts unticked, and so does one whose
-files were signed by someone else.
+files were signed by someone else. Empty folders named after the program go too, also in Documents. Old leftovers lists
+the empty folders of programs you no longer have.
 
 ![Leftovers of a game, with its saves listed separately](docs/leftovers.png)
 

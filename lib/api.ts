@@ -46,6 +46,8 @@ export type Item = {
   size: number
   sure: boolean
   saves: boolean
+  /** A folder without a single file in it. */
+  empty: boolean
 }
 
 export type Scan = {

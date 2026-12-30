@@ -1,6 +1,6 @@
 [package]
 name = "cleansweep"
-version = "1.5.0"
+version = "1.5.1"
 description = "Uninstalls programs and cleans up what they leave behind"
 edition = "2024"
 

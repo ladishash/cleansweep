@@ -218,7 +218,7 @@ fn registry_backups_restore_exactly() {
     ];
     let items: Vec<scan::Item> = cases.iter().enumerate().map(|(id, (n, t, b))| {
         reg::create(&k).set_raw_value(n, &RegValue { bytes: b.clone(), vtype: t.clone() }).unwrap();
-        scan::Item { id, kind: Kind::RegValue, path: k.clone(), value: Some(n.to_string()), label: None, reason: String::new(), size: 0, sure: true, saves: false, parts: None, tidy_to: None }
+        scan::Item { id, kind: Kind::RegValue, path: k.clone(), value: Some(n.to_string()), label: None, reason: String::new(), size: 0, sure: true, saves: false, empty: false, parts: None, tidy_to: None }
     }).collect();
     let all = apps::load(&pc.env);
     let r = remove::remove(&pc.env, &all[0], &all, &items.iter().collect::<Vec<_>>(), 0);
@@ -963,4 +963,41 @@ fn real_clues_dry_run() {
     times.sort();
     let mid = |f: fn(&(u128, u128, u128, String)) -> u128| { let mut v: Vec<u128> = times.iter().map(f).collect(); v.sort(); v[v.len() / 2] };
     println!("{text}\n{} programs. In the middle: {} ms before, {} ms now, {} ms of that for the clues. Slowest now: {:?}", times.len(), mid(|t| t.1), mid(|t| t.0), mid(|t| t.2), times.iter().rev().take(4).collect::<Vec<_>>());
+}
+
+#[test]
+fn empty_folders_are_cleaned_up_too() {
+    let pc = FakePc::new("empty");
+    let dir = |p: &str| { fs::create_dir_all(pc.root.join(p)).unwrap(); pc.root.join(p) };
+    pc.file("Program Files\\Zorbex\\zorbex.exe");
+    pc.install("Zorbex", "Zorbex", "Quux Labs", &pc.root.join("Program Files\\Zorbex"));
+    dir("Documents\\Zorbex\\Presets\\Mine");
+    pc.file("Roaming\\Zorbex\\settings.ini");
+    dir("Roaming\\Zorbex\\Saves");
+    // Of a program that is gone, of someone's own, and of one that is still there.
+    dir("Documents\\VanishedTune");
+    dir("Documents\\Quux Labs\\Forgotten Synth");
+    pc.file("Documents\\Quux Labs\\notes.txt");
+    pc.file("Documents\\Homework\\essay.txt");
+    // Part of a program without an installer, and the folder of a maker with something installed.
+    pc.file("Documents\\Emulator\\bios.bin");
+    dir("Documents\\Emulator\\covers");
+    dir("Roaming\\Quux Labs");
+    dir("Start\\Dead Menu");
+    let all = apps::load(&pc.env);
+    let app = all.iter().find(|a| a.name == "Zorbex").unwrap();
+    let s = scan::scan(&pc.env, app, &all);
+    let docs = find(&s, "Documents\\Zorbex").unwrap();
+    assert!(docs.sure && docs.empty && !docs.saves, "{:#?}", s.items);
+    assert!(find(&s, "Roaming\\Zorbex").is_some_and(|i| i.sure && !i.empty && i.parts.is_none()), "an empty Saves is nothing to keep: {:#?}", s.items);
+
+    let o = orphans::scan(&pc.env, &all);
+    for p in ["Documents\\VanishedTune", "Quux Labs\\Forgotten Synth", "Start\\Dead Menu"] { assert!(find(&o, p).is_some_and(|i| i.empty && !i.sure), "{p}: {:#?}", o.items) }
+    for p in ["Documents\\Zorbex", "Documents\\Quux Labs", "Roaming\\Quux Labs", "covers", "Homework", "Documents\\My Games"] { assert!(find(&o, p).is_none(), "{p}: {:#?}", o.items) }
+
+    // Something was put into one of them after the search.
+    let late = pc.file("Documents\\VanishedTune\\new.txt");
+    let ids: Vec<usize> = o.items.iter().filter(|i| i.empty).map(|i| i.id).collect();
+    let r = remove::remove(&pc.env, &Default::default(), &all, &remove::find(&o.items, &ids), 0);
+    assert!(late.exists() && r.failed.len() == 1 && !pc.root.join("Documents\\Quux Labs\\Forgotten Synth").exists(), "{r:#?}");
 }

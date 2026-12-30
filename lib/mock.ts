@@ -122,6 +122,7 @@ const item = (
   size,
   sure: true,
   saves: false,
+  empty: false,
   ...extra,
 })
 
@@ -472,6 +473,14 @@ export async function mock(
             "No installed program matches this name, last changed 2 years ago",
             4096,
             { sure: false, saves: true }
+          ),
+          item(
+            42,
+            "folder",
+            "C:\\Users\\me\\Documents\\VanishedTune",
+            "Empty, and no installed program is called VanishedTune, last changed 26 days ago",
+            0,
+            { sure: false, empty: true }
           ),
           ...Array.from({ length: 40 }, (_, i) =>
             item(

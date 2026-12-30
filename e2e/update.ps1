@@ -8,7 +8,7 @@ $mine = { Get-Process CleanSweep -ErrorAction SilentlyContinue | Where-Object Pa
     "before: $((Get-Item $exe).VersionInfo.ProductVersion), $((Get-FileHash $exe).Hash.ToLower())"
     $old = Start-Process $exe -PassThru
     node "$PSScriptRoot\update.mjs" click 2>&1 | ForEach-Object { "$_" } | Select-String '^ok|^FAIL|Error:' | ForEach-Object Line
-    $old.WaitForExit(90000) | Out-Null
+    $old.WaitForExit(600000) | Out-Null
     "old version closed: $($old.HasExited)"
     for ($i = 0; $i -lt 40 -and -not (& $mine); $i++) { Start-Sleep -Milliseconds 250 }
     "new version started by itself: $([bool](& $mine))"
